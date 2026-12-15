@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 import time
 from typing import Any
@@ -69,53 +70,121 @@ class PoliteClient:
         self.backoff = float(http_cfg.get("backoff_base_seconds", 2.0))
         self.limiter = HostRateLimiter(http_cfg.get("min_interval_seconds") or {"default": 1.5})
         self.semaphore = asyncio.Semaphore(int(http_cfg.get("max_concurrency", 4)))
+        # "auto": try the system default, switch a host to IPv4 after a connect failure.
+        # "4": always IPv4. "any": never switch.
+        self.ip_mode = str(http_cfg.get("ip_version", "auto")).lower()
+        self.dead_after = int(http_cfg.get("host_failure_limit", 3))
         self._client: httpx.AsyncClient | None = None
+        self._client_v4: httpx.AsyncClient | None = None
+        self._ipv4_hosts: set[str] = set()
+        self._host_failures: dict[str, int] = {}
 
-    async def __aenter__(self) -> "PoliteClient":
+    @staticmethod
+    def env_proxy() -> str | None:
+        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+            if os.environ.get(name):
+                return os.environ[name]
+        return None
+
+    def _make_client(self, ipv4: bool) -> httpx.AsyncClient:
+        total = float(self.cfg.get("timeout_seconds", 20))
+        connect = float(self.cfg.get("connect_timeout_seconds", min(10.0, total)))
         kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(float(self.cfg.get("timeout_seconds", 20))),
+            "timeout": httpx.Timeout(total, connect=connect),
             "follow_redirects": True,
             "headers": {"Accept-Language": "en-US,en;q=0.9"},
         }
         if self.cfg.get("proxy"):
             kwargs["proxy"] = self.cfg["proxy"]
-        self._client = httpx.AsyncClient(**kwargs)
+        if ipv4:
+            # Binding to 0.0.0.0 makes the OS connect over IPv4 only. Passing a
+            # transport turns off httpx's env-proxy support, but IPv4 mode is
+            # never used when a proxy is set (see uses_proxy).
+            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+        return httpx.AsyncClient(**kwargs)
+
+    @property
+    def uses_proxy(self) -> bool:
+        return bool(self.cfg.get("proxy") or self.env_proxy())
+
+    async def __aenter__(self) -> "PoliteClient":
+        if self.uses_proxy and self.ip_mode != "any":
+            log.info("using proxy %s; IPv4 fallback disabled", self.cfg.get("proxy") or self.env_proxy())
+            self.ip_mode = "any"
+        self._client = self._make_client(ipv4=self.ip_mode == "4")
         return self
 
     async def __aexit__(self, *exc: Any) -> None:
-        if self._client:
-            await self._client.aclose()
+        for client in (self._client, self._client_v4):
+            if client:
+                await client.aclose()
+
+    def _client_for(self, host: str) -> httpx.AsyncClient:
+        assert self._client is not None, "use 'async with PoliteClient(...)'"
+        if host in self._ipv4_hosts:
+            if self._client_v4 is None:
+                self._client_v4 = self._make_client(ipv4=True)
+            return self._client_v4
+        return self._client
+
+    @staticmethod
+    def describe(exc: BaseException) -> str:
+        """httpx timeouts often have an empty message; always include the type."""
+        text = str(exc).strip()
+        return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        assert self._client is not None, "use 'async with PoliteClient(...)'"
         host = urlparse(url).hostname or ""
+        if self._host_failures.get(host, 0) >= self.dead_after:
+            raise FetchError(f"{method} {url} skipped: {host} unreachable earlier in this run")
         headers = dict(kwargs.pop("headers", {}) or {})
         last_exc: Exception | None = None
 
-        for attempt in range(self.max_retries + 1):
+        attempt = 0
+        while attempt <= self.max_retries:
             headers.setdefault("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
             headers["User-Agent"] = random.choice(self.user_agents)
             await self.limiter.wait(host)
+            client = self._client_for(host)
             try:
                 async with self.semaphore:
-                    resp = await self._client.request(method, url, headers=headers, **kwargs)
+                    resp = await client.request(method, url, headers=headers, **kwargs)
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 last_exc = exc
+                is_connect = isinstance(exc, (httpx.ConnectTimeout, httpx.ConnectError))
+                if is_connect and self.ip_mode == "auto" and host not in self._ipv4_hosts:
+                    # Classic cause of "everything times out": a broken IPv6 route.
+                    # Browsers fall back to IPv4 automatically; httpx doesn't.
+                    log.warning("%s: %s; retrying over IPv4", host, self.describe(exc))
+                    self._ipv4_hosts.add(host)
+                    continue  # immediate retry, doesn't count as an attempt
+                if is_connect:
+                    self._host_failures[host] = self._host_failures.get(host, 0) + 1
+                    if self._host_failures[host] >= self.dead_after:
+                        log.error("%s: %d connection failures, skipping it for the rest of this run "
+                                  "(run 'python bassradar.py doctor' to diagnose)", host, self._host_failures[host])
+                        break
                 delay = self.backoff * (2**attempt)
-                log.warning("%s %s failed (%s); retry in %.1fs", method, url, exc, delay)
+                attempt += 1
+                if attempt > self.max_retries:
+                    break
+                log.warning("%s %s failed (%s); retry in %.1fs", method, url, self.describe(exc), delay)
                 await asyncio.sleep(delay)
                 continue
 
+            self._host_failures[host] = 0
             if resp.status_code in RETRY_STATUSES and attempt < self.max_retries:
                 delay = self._retry_after(resp) or self.backoff * (2**attempt)
                 log.warning("%s %s -> %s; retry in %.1fs", method, url, resp.status_code, delay)
+                attempt += 1
                 await asyncio.sleep(delay)
                 continue
             if resp.status_code >= 400:
                 raise FetchError(f"{method} {url} -> HTTP {resp.status_code}")
             return resp
 
-        raise FetchError(f"{method} {url} failed after {self.max_retries + 1} attempts: {last_exc}")
+        detail = self.describe(last_exc) if last_exc else "no response"
+        raise FetchError(f"{method} {url} failed: {detail}")
 
     @staticmethod
     def _retry_after(resp: httpx.Response) -> float | None:

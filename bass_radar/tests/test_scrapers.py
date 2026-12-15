@@ -152,3 +152,36 @@ async def test_client_raises_on_404(cfg):
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
         with pytest.raises(FetchError, match="404"):
             await client.get_text("https://example.test/x")
+
+
+async def test_ipv4_fallback_after_connect_timeout(cfg, monkeypatch):
+    for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+
+    def broken_v6(request):
+        raise httpx.ConnectTimeout("timed out")
+
+    http_cfg = dict(cfg["http"], min_interval_seconds={"default": 0}, backoff_base_seconds=0, proxy=None)
+    async with PoliteClient(http_cfg) as client:
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(broken_v6))
+        client._client_v4 = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text="ok")))
+        assert await client.get_text("https://example.test/a") == "ok"
+        assert "example.test" in client._ipv4_hosts
+
+
+async def test_unreachable_host_is_skipped_and_error_names_timeout(cfg, monkeypatch):
+    calls = {"n": 0}
+
+    def dead(request):
+        calls["n"] += 1
+        raise httpx.ConnectTimeout("")
+
+    http_cfg = dict(cfg["http"], min_interval_seconds={"default": 0}, backoff_base_seconds=0,
+                    ip_version="any", host_failure_limit=2, max_retries=5)
+    async with PoliteClient(http_cfg) as client:
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(dead))
+        with pytest.raises(FetchError, match="ConnectTimeout"):
+            await client.get_text("https://dead.test/a")
+        with pytest.raises(FetchError, match="unreachable earlier"):
+            await client.get_text("https://dead.test/b")
+    assert calls["n"] == 2

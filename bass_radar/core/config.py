@@ -17,6 +17,9 @@ DEFAULTS: dict[str, Any] = {
     "exclude_keywords": ["type beat", "free beat"],
     "http": {
         "timeout_seconds": 20,
+        "connect_timeout_seconds": 10,
+        "ip_version": "auto",
+        "host_failure_limit": 3,
         "max_retries": 3,
         "backoff_base_seconds": 2.0,
         "max_concurrency": 4,
