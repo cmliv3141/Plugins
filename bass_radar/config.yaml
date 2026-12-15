@@ -1,0 +1,149 @@
+# BassRadar configuration
+# Anything left out falls back to the defaults in core/config.py.
+# Secrets can live in env vars instead of here (see README "Credentials").
+
+# Genre tags searched on SoundCloud / YouTube (no leading # needed)
+genres:
+  - dubstep
+  - riddim
+  - tearout
+  - colorbass
+  - drum & bass
+
+# Extra free-text SoundCloud searches (e.g. labels, scenes, specific IDs)
+keywords:
+  - "dubstep vip"
+  - "riddim dubplate"
+
+# Titles containing any of these are skipped everywhere
+exclude_keywords:
+  - "type beat"
+  - "free beat"
+  - "sample pack"
+  - "drum kit"
+
+http:
+  timeout_seconds: 20
+  max_retries: 3
+  backoff_base_seconds: 2.0
+  max_concurrency: 4
+  # Minimum seconds between requests to the same host (suffix match)
+  min_interval_seconds:
+    default: 1.5
+    soundcloud.com: 1.0
+    1001tracklists.com: 4.0
+    reddit.com: 2.0
+    beatport.com: 3.0
+    bandcamp.com: 2.0
+  proxy: null            # e.g. "http://user:pass@host:port"
+  user_agents: []        # leave empty for the built-in rotation list
+
+sources:
+  soundcloud:
+    enabled: true
+    client_id: null      # optional; auto-discovered if empty
+    min_age_days: 0
+    max_age_days: 30     # spec: 7-30 days. Set min_age_days: 7 to skip brand-new uploads
+    limit_per_tag: 150
+
+  tracklists:            # 1001Tracklists
+    enabled: true
+    # Genre index pages listing recent festival/club sets. Each set is opened
+    # and its tracks tallied to compute DJ support.
+    recent_tracklist_urls:
+      - https://www.1001tracklists.com/genre/dubstep/index.html
+      - https://www.1001tracklists.com/genre/drum-bass/index.html
+    max_tracklists: 20
+    # Chart pages (all-genre). Tracks found here get matched to the others.
+    trending_urls:
+      - https://www.1001tracklists.com/charts/trending/index.html
+
+  beatport:
+    enabled: true
+    charts:
+      - name: Dubstep Top 100
+        url: https://www.beatport.com/genre/dubstep/18/top-100
+      - name: Drum & Bass Top 100
+        url: https://www.beatport.com/genre/drum-bass/1/top-100
+
+  bandcamp:
+    enabled: true
+    tags: [dubstep, riddim, drum-bass]
+
+  reddit:
+    enabled: true
+    subreddits: [realdubstep, dubstep, riddim, edmproduction, electronicmusic, DnB]
+    time_filter: week    # hour | day | week | month
+    limit: 100
+    min_score: 3
+    min_comment_ratio: 0.25   # comments / upvotes; higher = more discussion per vote
+
+  youtube:
+    enabled: false       # needs BASSRADAR_YOUTUBE_API_KEY
+    max_results_per_query: 25
+
+scoring:
+  max_lifetime_plays: 2000000     # drop legacy / mainstream tracks above this
+  fresh_window_days: 14           # full weight inside this window
+  decay_half_life_days: 10        # score halves every N days after the window
+  tier1_dj_threshold: 3           # tier-1 DJs needed for the momentum multiplier
+  breakout_min_total_dj_support: 6  # ...or this many DJs of any tier, for Tier 1
+  dj_multiplier: 1.35
+  fastest_mover_min_jump: 20      # chart positions gained...
+  fastest_mover_window_hours: 48  # ...within this window
+  weights:                        # relative; only components with data are averaged
+    engagement: 0.35              # repost/like/comment-to-play ratios
+    pace: 0.20                    # plays per day
+    dj_support: 0.25
+    chart: 0.10
+    community: 0.10
+  thresholds:
+    min_velocity: 25              # tracks below this are not shown
+    rising: 45                    # Tier 2
+    breakout: 70                  # Tier 1 (also needs strong DJ support)
+
+# DJs whose support counts triple and triggers the multiplier.
+# Matching is case-insensitive; b2b sets ("A b2b B") are split.
+tier1_djs:
+  - Skrillex
+  - Excision
+  - Subtronics
+  - Zeds Dead
+  - Virtual Riot
+  - Svdden Death
+  - Marauda
+  - Sullivan King
+  - Wooli
+  - Liquid Stranger
+  - Of The Trees
+  - Hamdi
+  - Ray Volpe
+  - Kai Wachi
+  - Level Up
+  - Peekaboo
+  - Eptic
+  - Space Laces
+  - Rusko
+  - Doctor P
+  - Andy C
+  - Chase & Status
+  - Sub Focus
+  - Wilkinson
+  - Dimension
+  - Hedex
+  - Kanine
+  - Culture Shock
+  - Bou
+
+output:
+  dashboard_path: output/trend_report.html
+  json_path: output/tracks.json
+  csv_path: output/tracks.csv
+  data_dir: data          # SQLite history (chart movement) + last-good cache
+  max_tracks: 300
+
+spotify:
+  client_id: null         # or BASSRADAR_SPOTIFY_CLIENT_ID
+  redirect_uri: http://127.0.0.1:8888/callback
+  playlist_name: BassRadar Breakouts
+  public: false
