@@ -45,7 +45,7 @@ class IngestResult:
 
 def _sample() -> dict:
     try:
-        return json.loads(SAMPLE_DATA.read_text())
+        return json.loads(SAMPLE_DATA.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"videos": [], "pain_points": []}
 

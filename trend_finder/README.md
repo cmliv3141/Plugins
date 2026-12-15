@@ -30,6 +30,22 @@ python cli.py                        # terminal report
 streamlit run app.py                 # web UI at http://localhost:8501
 ```
 
+**On Windows (PowerShell)** the same steps are:
+
+```powershell
+cd trend_finder
+py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item producer_profile.example.toml producer_profile.toml
+$env:ANTHROPIC_API_KEY = "sk-ant-..."   # or: ant auth login
+python cli.py --offline --no-llm
+```
+
+TrendHook reads and writes all its files as UTF-8 and switches the terminal output to UTF-8,
+so emoji and symbols in captions work on Windows. In `producer_profile.toml`, write Windows
+paths in single quotes (`'C:\Users\you\cookies.txt'`) or with forward slashes, because a
+backslash inside double quotes is an escape character in TOML.
+
 Try it with no network and no API key first. It uses the bundled sample data and template concepts:
 
 ```bash
@@ -162,6 +178,13 @@ rate limit, network), you get template concepts instead of a crash.
 ```bash
 # macOS / Linux crontab: 8:00 every morning, saves the report for `--last` / the web UI
 0 8 * * * cd /path/to/trend_finder && .venv/bin/python cli.py --json reports/$(date +\%F).json > /dev/null 2>&1
+```
+
+```powershell
+# Windows Task Scheduler: 8:00 every morning
+$dir = "C:\path\to\trend_finder"
+$action = New-ScheduledTaskAction -Execute "$dir\.venv\Scripts\python.exe" -Argument "cli.py" -WorkingDirectory $dir
+Register-ScheduledTask -TaskName "TrendHook" -Action $action -Trigger (New-ScheduledTaskTrigger -Daily -At 8am)
 ```
 
 ## Tests

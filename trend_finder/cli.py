@@ -125,7 +125,18 @@ def render(report: dict) -> None:
         console.print(Panel(body, title=f"{i}. {c['title']}", subtitle=c.get("archetype_name", ""), border_style="magenta"))
 
 
+def _utf8_console() -> None:
+    """Windows consoles and redirected output default to cp1252, which can't print
+    emoji or arrows from scraped captions. Switch stdout/stderr to UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_console()
     ap = argparse.ArgumentParser(description="TrendHook: social trend analyzer & content strategy generator")
     ap.add_argument("--profile", help="path to producer_profile.toml")
     ap.add_argument("--offline", action="store_true", help="skip scraping, use cached/sample trends")
@@ -156,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                          progress=lambda msg: status.update(f"Scanning {msg}…"))
     render(report)
     if args.json:
-        Path(args.json).write_text(json.dumps(report, indent=2, ensure_ascii=False))
+        Path(args.json).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         console.print(f"[dim]Wrote {args.json}[/]")
     return 0
 

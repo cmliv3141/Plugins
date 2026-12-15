@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -161,6 +163,22 @@ class GeneratorTest(unittest.TestCase):
             self.assertEqual(report["model"], "offline templates")
             self.assertEqual(len(report["concepts"]), cfg.generator["concepts_per_day"])
             self.assertTrue(all(c["total_seconds"] <= 30 for c in report["concepts"]))
+
+
+class WindowsEncodingTest(unittest.TestCase):
+    """Windows defaults to cp1252 for files and redirected output. Run the CLI with
+    every implicit-encoding file call turned into an error and a cp1252 stdout."""
+
+    def test_cli_has_no_locale_dependent_io(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "TRENDHOOK_CACHE_DIR": tmp, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+            base = [sys.executable, "-X", "warn_default_encoding", "-W", "error::EncodingWarning", "cli.py"]
+            for args in (["--offline", "--no-llm", "--json", str(Path(tmp) / "r.json")], ["--last"]):
+                r = subprocess.run(base + args, cwd=root, env=env, capture_output=True)
+                self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-2000:])
+            report = json.loads((Path(tmp) / "r.json").read_text(encoding="utf-8"))
+            self.assertTrue(report["concepts"])
 
 
 if __name__ == "__main__":

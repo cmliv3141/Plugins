@@ -66,6 +66,9 @@ viral_engagement_ratio = 0.02
 viral_share_rate = 0.01
 # Optional: a Netscape-format cookies.txt exported from your browser.
 # Instagram hashtag pages usually need this; TikTok sometimes does.
+# Windows paths: use single quotes or forward slashes, e.g.
+#   cookies_file = 'C:\Users\you\cookies.txt'   or   "C:/Users/you/cookies.txt"
+# (a backslash inside "double quotes" is an escape character in TOML)
 cookies_file = ""
 
 [pain_points]

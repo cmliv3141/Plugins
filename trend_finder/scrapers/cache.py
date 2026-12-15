@@ -31,7 +31,7 @@ class Cache:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = d / f"{stamp}.json"
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"fetched_at": stamp, "items": items}, ensure_ascii=False, indent=1))
+        tmp.write_text(json.dumps({"fetched_at": stamp, "items": items}, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
         for old in sorted(d.glob("*.json"))[:-KEEP_SNAPSHOTS]:
             old.unlink(missing_ok=True)
@@ -41,7 +41,7 @@ class Cache:
         d = self._dir(kind, key)
         for path in sorted(d.glob("*.json"), reverse=True):
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding="utf-8"))
                 return data["items"], data.get("fetched_at", path.stem)
             except (OSError, ValueError, KeyError):
                 continue  # corrupt snapshot, try the previous one
