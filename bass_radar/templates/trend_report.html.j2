@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BassRadar · Trend Report · {{ generated_at_display }}</title>
+<style>
+  :root {
+    --bg: #0b0d12; --panel: #141821; --panel-2: #1b2030; --line: #262c3d;
+    --text: #e7eaf2; --muted: #8b93a7; --accent: #7c5cff; --accent-2: #19d3c5;
+    --hot: #ff4d6d; --warm: #ffb547; --ok: #3ddc84;
+    --radius: 12px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent-2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  header { padding: 28px 24px 12px; max-width: 1400px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: -.02em; }
+  h1 span { color: var(--accent); }
+  h2 { font-size: 18px; margin: 28px 0 12px; display: flex; gap: 10px; align-items: center; }
+  .sub { color: var(--muted); margin-top: 4px; }
+  main { max-width: 1400px; margin: 0 auto; padding: 0 24px 60px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 18px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .stat b { display: block; font-size: 24px; }
+  .stat small { color: var(--muted); }
+  .sources { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .src { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
+  .src.ok::before { content: "● "; color: var(--ok); }
+  .src.cached::before { content: "● "; color: var(--warm); }
+  .src.failed::before { content: "● "; color: var(--hot); }
+  .src.disabled::before { content: "○ "; }
+
+  .controls { position: sticky; top: 0; z-index: 5; background: rgba(11,13,18,.92); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line); padding: 12px 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .controls input[type=search], .controls select {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  .controls input[type=search] { min-width: 220px; flex: 1 1 220px; }
+  .controls label { color: var(--muted); font-size: 13px; display: flex; gap: 6px; align-items: center; }
+  .controls .spacer { flex: 1 1 auto; }
+  button { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .card { background: linear-gradient(160deg, #1d1836 0%, var(--panel) 55%); border: 1px solid #3a2f7a;
+    border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card-top { display: flex; gap: 12px; }
+  .art { width: 64px; height: 64px; border-radius: 8px; background: var(--panel-2) center/cover no-repeat; flex: none; }
+  .score-ring { margin-left: auto; flex: none; width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+    font-weight: 700; font-size: 17px; background: conic-gradient(var(--hot) calc(var(--v) * 1%), var(--panel-2) 0); position: relative; }
+  .score-ring::after { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--panel); }
+  .score-ring span { position: relative; z-index: 1; }
+  .t-title { font-weight: 650; }
+  .t-artist { color: var(--muted); }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
+  .badge.tier1_dj_support { border-color: var(--hot); color: #ffc2cd; }
+  .badge.fastest_mover { border-color: var(--warm); color: #ffe0ad; }
+  .badge.unreleased_id { border-color: var(--accent); color: #d4c9ff; }
+  .badge.fresh { border-color: var(--ok); color: #bff3d4; }
+  .badge.stale_data { opacity: .7; }
+  .chip { white-space: nowrap; font-family: var(--mono); font-size: 12px; padding: 2px 6px; border-radius: 6px; background: #0f1320; border: 1px solid var(--line); }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; align-items: center; }
+  .play { padding: 4px 10px; font-size: 13px; }
+  .player { width: 100%; }
+  .player iframe { width: 100%; height: 120px; border: 0; border-radius: 8px; }
+  .player audio { width: 100%; }
+  .djs { font-size: 12px; color: var(--muted); }
+
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+  table { width: 100%; border-collapse: collapse; min-width: 980px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 600; font-size: 12px;
+    text-transform: uppercase; letter-spacing: .05em; cursor: pointer; user-select: none; }
+  tr:hover td { background: #121622; }
+  td.num { font-family: var(--mono); font-size: 13px; text-align: right; white-space: nowrap; }
+  .bar { height: 6px; border-radius: 3px; background: var(--panel-2); margin-top: 5px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--hot)); }
+  .tier { font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 6px; }
+  .tier-1 { background: rgba(255,77,109,.18); color: #ff9db0; }
+  .tier-2 { background: rgba(255,181,71,.16); color: #ffd08a; }
+  .tier-3 { background: rgba(124,92,255,.16); color: #c4b5ff; }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--accent); color: #fff;
+    padding: 10px 16px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 30px; }
+  @media (max-width: 640px) { header, main { padding-left: 14px; padding-right: 14px; } h1 { font-size: 22px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bass<span>Radar</span> · Trend Report</h1>
+  <div class="sub">Generated {{ generated_at_display }} · genres: {{ genres|join(", ") }}</div>
+  <div class="stats">
+    <div class="stat"><b>{{ counts.tier1 }}</b><small>Breakout alerts</small></div>
+    <div class="stat"><b>{{ counts.tier2 }}</b><small>Rising</small></div>
+    <div class="stat"><b>{{ counts.tier3 }}</b><small>Watchlist</small></div>
+    <div class="stat"><b>{{ counts.ids }}</b><small>Unreleased IDs</small></div>
+    <div class="stat"><b>{{ counts.movers }}</b><small>Fastest movers</small></div>
+  </div>
+  <div class="sources">
+    {% for s in source_status %}<span class="src {{ s.state }}" title="{{ s.detail }}">{{ s.name }} · {{ s.count }}</span>{% endfor %}
+  </div>
+</header>
+
+<main>
+  <div class="controls">
+    <input type="search" id="q" placeholder="Search track, artist or DJ…">
+    <select id="genre"><option value="">All genres</option></select>
+    <select id="tier">
+      <option value="">All tiers</option><option value="1">Tier 1 · Breakout</option>
+      <option value="2">Tier 2 · Rising</option><option value="3">Tier 3 · Watchlist</option>
+    </select>
+    <label>Min velocity <input type="range" id="minv" min="0" max="100" value="{{ min_velocity|int }}"><b id="minv-val">{{ min_velocity|int }}</b></label>
+    <label><input type="checkbox" id="ids"> IDs only</label>
+    <label><input type="checkbox" id="movers"> Fastest movers</label>
+    <span class="spacer"></span>
+    <button id="export-csv">Export CSV</button>
+    <button id="export-spotify" class="primary" title="Copies the filtered list for Spotify import and downloads a .txt">Export to Spotify</button>
+  </div>
+
+  <h2>🚨 Tier 1 · Breakout Alerts <small class="sub" id="tier1-count"></small></h2>
+  <div class="cards" id="cards"></div>
+
+  <h2>📈 All tracks <small class="sub" id="all-count"></small></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th data-sort="velocity">Velocity</th><th data-sort="tier">Tier</th><th data-sort="title">Track</th>
+        <th data-sort="bpm">BPM / Key</th><th data-sort="plays">Plays</th><th data-sort="reposts">Reposts</th>
+        <th data-sort="dj_support_count">DJ support</th><th data-sort="chart_jump">Chart</th>
+        <th data-sort="age_days">Age</th><th>Listen</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+<footer>
+  Velocity = relative momentum (engagement per play, pace, DJ support, chart movement, community buzz) with recency decay.
+  Tracks over {{ "{:,}".format(max_plays) }} lifetime plays are filtered out. For a real Spotify playlist run
+  <code>python bassradar.py export-spotify</code>.
+</footer>
+<div class="toast" id="toast"></div>
+
+<script id="data" type="application/json">{{ tracks_json }}</script>
+<script>
+(() => {
+  const TRACKS = JSON.parse(document.getElementById("data").textContent);
+  const FLAG_LABELS = {tier1_dj_support: "Tier-1 DJ support", fastest_mover: "Fastest mover", unreleased_id: "Unreleased ID",
+    fresh: "< 14 days", festival_play: "Festival play", community_buzz: "Reddit buzz", cross_platform: "Cross-platform",
+    stale_data: "Cached data"};
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const safeUrl = (u) => (typeof u === "string" && /^https?:\/\//i.test(u)) ? u : null;
+  const fmt = (n) => n == null ? "–" : n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? (n/1e3).toFixed(1)+"k" : String(n);
+  const link = (u, label) => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${label}</a>` : ""; };
+  const spotifySearch = (t) => "https://open.spotify.com/search/" + encodeURIComponent(`${t.artist} ${t.title}`);
+  let sortKey = null, sortDir = -1;
+
+  // Genre dropdown
+  const genres = [...new Set(TRACKS.map(t => (t.genre || "").toLowerCase()).filter(Boolean))].sort();
+  genres.forEach(g => { const o = document.createElement("option"); o.value = g; o.textContent = g; $("genre").appendChild(o); });
+
+  function filtered() {
+    const q = $("q").value.trim().toLowerCase(), g = $("genre").value, tier = $("tier").value;
+    const minv = +$("minv").value, ids = $("ids").checked, movers = $("movers").checked;
+    let list = TRACKS.filter(t =>
+      t.velocity >= minv && (!g || (t.genre || "").toLowerCase() === g) && (!tier || String(t.tier) === tier) &&
+      (!ids || t.flags.includes("unreleased_id")) && (!movers || t.flags.includes("fastest_mover")) &&
+      (!q || [t.title, t.artist, ...(t.supporting_djs || [])].join(" ").toLowerCase().includes(q)));
+    if (sortKey) list = [...list].sort((a, b) => {
+      const x = a[sortKey], y = b[sortKey];
+      if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === "string" ? x.localeCompare(y) : x - y) * sortDir;
+    });
+    return list;
+  }
+
+  const badges = (t) => t.flags.map(f => `<span class="badge ${esc(f)}">${esc(FLAG_LABELS[f] || f)}</span>`).join("");
+  const keyBpm = (t) => [t.bpm ? `<span class="chip">${esc(Math.round(t.bpm))} BPM</span>` : "",
+                         t.key_signature ? `<span class="chip">${esc(t.key_signature)}</span>` : ""].join(" ");
+  const listenLinks = (t) => [
+    link(t.soundcloud_url, "SoundCloud"), link(t.beatport_url, "Beatport"),
+    t.spotify_url ? link(t.spotify_url, "Spotify") : (t.flags.includes("unreleased_id") ? "" : link(spotifySearch(t), "Spotify search")), link(t.youtube_url, "YouTube"),
+    ...(t.community_urls || []).slice(0, 1).map(u => link(u, "Reddit"))].filter(Boolean).join(" · ");
+  const canPreview = (t) => safeUrl(t.soundcloud_url) || safeUrl(t.preview_url);
+
+  function previewHtml(t) {
+    if (safeUrl(t.soundcloud_url)) {
+      const src = "https://w.soundcloud.com/player/?url=" + encodeURIComponent(t.soundcloud_url) +
+        "&color=%237c5cff&auto_play=true&hide_related=true&show_comments=false&visual=false";
+      return `<iframe allow="autoplay" loading="lazy" src="${esc(src)}"></iframe>`;
+    }
+    return `<audio controls autoplay preload="none" src="${esc(safeUrl(t.preview_url))}"></audio>`;
+  }
+
+  function card(t, i) {
+    const art = safeUrl(t.artwork_url);
+    const djs = (t.supporting_djs || []).slice(0, 8).map(esc).join(", ");
+    return `<div class="card">
+      <div class="card-top">
+        <div class="art" ${art ? `style="background-image:url('${esc(art)}')"` : ""}></div>
+        <div><div class="t-title">${esc(t.title)}</div><div class="t-artist">${esc(t.artist)}</div>
+          <div style="margin-top:6px">${keyBpm(t)}</div></div>
+        <div class="score-ring" style="--v:${t.velocity}"><span>${Math.round(t.velocity)}</span></div>
+      </div>
+      <div class="badges">${badges(t)}</div>
+      <div class="djs">${t.dj_support_count ? `<b>${t.dj_support_count} DJs</b>${djs ? ": " + djs : ""}` : ""}
+        ${t.festival_plays && t.festival_plays.length ? `<br>🎪 ${t.festival_plays.slice(0,3).map(esc).join(" · ")}` : ""}</div>
+      <div class="links">${canPreview(t) ? `<button class="play" data-k="${esc(t.key)}">▶ Preview</button>` : ""} ${listenLinks(t)}</div>
+      <div class="player" id="p-${i}"></div>
+    </div>`;
+  }
+
+  function row(t) {
+    const chart = t.chart_position ? `#${t.chart_position}${t.chart_jump ? ` <span style="color:var(--ok)">▲${t.chart_jump}</span>` : ""}` : "–";
+    return `<tr>
+      <td class="num">${t.velocity.toFixed(1)}<div class="bar"><i style="width:${t.velocity}%"></i></div></td>
+      <td><span class="tier tier-${t.tier}">T${t.tier}</span></td>
+      <td><div class="t-title">${esc(t.title)}</div><div class="t-artist">${esc(t.artist)}</div><div class="badges" style="margin-top:4px">${badges(t)}</div></td>
+      <td>${keyBpm(t) || "–"}</td>
+      <td class="num">${fmt(t.plays)}</td><td class="num">${fmt(t.reposts)}</td>
+      <td class="num" title="${esc((t.supporting_djs || []).join(", "))}">${t.dj_support_count || "–"}</td>
+      <td class="num">${chart}</td>
+      <td class="num">${t.age_days == null ? "–" : t.age_days + "d"}</td>
+      <td><div class="links">${canPreview(t) ? `<button class="play" data-k="${esc(t.key)}">▶</button>` : ""} ${listenLinks(t)}</div></td>
+    </tr><tr class="player-row" hidden><td colspan="10"><div class="player"></div></td></tr>`;
+  }
+
+  function render() {
+    const list = filtered(), tier1 = list.filter(t => t.tier === 1);
+    $("cards").innerHTML = tier1.length ? tier1.map(card).join("") : `<div class="empty">No breakout alerts match these filters.</div>`;
+    $("rows").innerHTML = list.length ? list.map(row).join("") : `<tr><td colspan="10" class="empty">No tracks match.</td></tr>`;
+    $("tier1-count").textContent = `(${tier1.length})`;
+    $("all-count").textContent = `(${list.length} of ${TRACKS.length})`;
+    $("minv-val").textContent = $("minv").value;
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("button.play");
+    if (!btn) return;
+    const t = TRACKS.find(x => x.key === btn.dataset.k);
+    const holder = btn.closest(".card") ? btn.closest(".card").querySelector(".player")
+                 : btn.closest("tr").nextElementSibling.querySelector(".player");
+    const tr = btn.closest("tr") && btn.closest("tr").nextElementSibling;
+    if (holder.innerHTML) { holder.innerHTML = ""; if (tr) tr.hidden = true; return; }
+    holder.innerHTML = previewHtml(t); if (tr) tr.hidden = false;
+  });
+
+  document.querySelectorAll("th[data-sort]").forEach(th => th.addEventListener("click", () => {
+    const k = th.dataset.sort; sortDir = sortKey === k ? -sortDir : -1; sortKey = k; render();
+  }));
+  ["q", "genre", "tier", "minv", "ids", "movers"].forEach(id => $(id).addEventListener("input", render));
+
+  function download(name, text, type) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], {type}));
+    a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  function toast(msg) { const el = $("toast"); el.textContent = msg; el.classList.add("show"); setTimeout(() => el.classList.remove("show"), 2600); }
+  const stamp = {{ generated_at_iso|tojson }}.slice(0, 10);
+
+  $("export-csv").addEventListener("click", () => {
+    const cols = ["velocity","tier","artist","title","genre","bpm","key_signature","plays","likes","reposts","comments",
+      "dj_support_count","chart_position","chart_jump","age_days","flags","supporting_djs","soundcloud_url","beatport_url","spotify_url","youtube_url"];
+    const cell = (v) => { v = Array.isArray(v) ? v.join("; ") : (v ?? ""); v = String(v);
+      if (/^[=+\-@]/.test(v)) v = "'" + v;  // avoid spreadsheet formula injection
+      return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    const list = filtered();
+    download(`bassradar_${stamp}.csv`, [cols.join(","), ...list.map(t => cols.map(c => cell(t[c])).join(","))].join("\n"), "text/csv");
+    toast(`Exported ${list.length} tracks to CSV`);
+  });
+
+  $("export-spotify").addEventListener("click", async () => {
+    const list = filtered();
+    const lines = list.map(t => `${t.artist} - ${t.title}`).join("\n");
+    download(`bassradar_spotify_${stamp}.txt`, lines, "text/plain");
+    try { await navigator.clipboard.writeText(lines); toast(`Copied ${list.length} tracks: paste into a Spotify import tool, or run "python bassradar.py export-spotify"`); }
+    catch { toast(`Downloaded ${list.length} tracks as .txt for Spotify import`); }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
