@@ -24,6 +24,11 @@ exclude_keywords:
 
 http:
   timeout_seconds: 20
+  connect_timeout_seconds: 10
+  # auto: use the system default, fall back to IPv4 per site after a connection
+  # failure (fixes broken-IPv6 networks). "4": always IPv4. "any": no fallback.
+  ip_version: auto
+  host_failure_limit: 3  # connection failures before a site is skipped for the run
   max_retries: 3
   backoff_base_seconds: 2.0
   max_concurrency: 4

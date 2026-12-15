@@ -7,6 +7,7 @@ Single command run (scrape -> score -> dashboard/CSV/JSON):
     python bassradar.py --demo --open   # synthetic data, no network
     python bassradar.py --sources soundcloud,reddit
     python bassradar.py export-spotify --tier 2   # playlist from the last run
+    python bassradar.py doctor          # diagnose timeouts / connection problems
 """
 
 from __future__ import annotations
@@ -131,6 +132,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--sources", help="comma list: " + ",".join(SCRAPERS))
         p.add_argument("--open", action="store_true", help="open the dashboard when done")
 
+    dp = sub.add_parser("doctor", help="diagnose timeouts and connection problems")
+    dp.add_argument("--timeout", type=float, default=10.0)
+
     sp = sub.add_parser("export-spotify", help="create a Spotify playlist from the last run")
     sp.add_argument("--tier", type=int, default=1, help="include tiers up to this (1 = breakouts only)")
     sp.add_argument("--min-velocity", type=float, default=0)
@@ -141,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if args.command == "doctor":
+        from core.doctor import run_doctor
+
+        asyncio.run(run_doctor(load_config(args.config), args.timeout))
+        return 0
     if args.command == "export-spotify":
         return export_spotify(args)
     return run(args)

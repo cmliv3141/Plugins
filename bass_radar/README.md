@@ -28,6 +28,7 @@ python bassradar.py --sources soundcloud,reddit     # only some sources
 python bassradar.py -v                               # debug logging
 python generate_dashboard.py                         # re-render HTML from output/tracks.json
 python bassradar.py export-spotify --tier 2          # playlist from the last run (see below)
+python bassradar.py doctor                           # diagnose timeouts / connection problems
 python -m pytest                                     # tests (offline, ~1s)
 ```
 
@@ -167,6 +168,24 @@ excluded words, per-host rate limits, source URLs (Beatport charts,
 1001Tracklists genre pages, subreddits, Bandcamp tags), scoring weights and
 thresholds, the tier-1 DJ list, and output paths. Missing keys fall back to
 the defaults in `core/config.py`.
+
+## Troubleshooting: requests time out
+
+Run `python bassradar.py doctor`. It checks every site over IPv4 and IPv6,
+makes one real request each way, prints any proxy settings, and ends with a
+summary of what's wrong.
+
+- **Broken IPv6** (the most common cause when every site times out but your
+  browser works): browsers quietly fall back to IPv4, `httpx` doesn't. With
+  `http.ip_version: auto` (the default) BassRadar now switches a site to IPv4
+  after its first failed connection. Set `ip_version: "4"` to skip that
+  first failed attempt entirely.
+- **A proxy in the environment** (`HTTPS_PROXY` etc.) that is stopped or
+  blocks these sites. Unset it, or set `http.proxy` to the right one.
+- **A VPN or firewall** blocking outbound HTTPS from Python.
+
+A site that fails to connect `http.host_failure_limit` times (3) is skipped
+for the rest of the run, so one dead site no longer stalls the whole run.
 
 ## Known limitations
 
