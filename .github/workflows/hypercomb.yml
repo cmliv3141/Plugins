@@ -1,0 +1,71 @@
+name: HyperComb build
+
+on:
+  push:
+    paths: [ "hypercomb/**", ".github/workflows/hypercomb.yml" ]
+  pull_request:
+    paths: [ "hypercomb/**", ".github/workflows/hypercomb.yml" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            configure: cmake -S hypercomb -B build -A x64 -DHYPERCOMB_BUILD_TESTS=ON
+          - name: macOS
+            os: macos-latest
+            configure: cmake -S hypercomb -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DHYPERCOMB_BUILD_TESTS=ON
+          - name: Linux
+            os: ubuntu-24.04
+            configure: cmake -S hypercomb -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHYPERCOMB_BUILD_TESTS=ON
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev \
+            libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev \
+            libglu1-mesa-dev ninja-build xvfb
+
+      - name: Configure
+        run: ${{ matrix.configure }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ./build/HostTest_artefacts/Release/HostTest build/HyperComb_artefacts/Release/VST3/HyperComb.vst3
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./build/HostTest_artefacts/Release/HostTest.exe build/HyperComb_artefacts/Release/VST3/HyperComb.vst3
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperComb-${{ matrix.name }}-VST3
+          path: build/HyperComb_artefacts/Release/VST3/
+
+      - name: Upload AU
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperComb-macOS-AU
+          path: build/HyperComb_artefacts/Release/AU/
+
+      - name: Upload Standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperComb-${{ matrix.name }}-Standalone
+          path: build/HyperComb_artefacts/Release/Standalone/
