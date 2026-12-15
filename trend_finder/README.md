@@ -1,0 +1,182 @@
+# TrendHook: social trend analyzer & content strategy generator
+
+TrendHook watches what's working on **TikTok, Instagram Reels and YouTube Shorts** in the
+dubstep / EDM / music-production niche, finds the questions producers keep asking on
+**Reddit and Discord**, and has **Claude** turn the best formats into daily video concepts
+written for *your* brand: three hooks each, a shooting guide under 30 seconds, and which of
+*your own* tracks to put under it.
+
+```
+scrapers/   ── yt-dlp (TikTok / IG / Shorts) + Reddit / Discord ──► JSON cache
+engine/     ── engagement maths ► archetypes ► Claude concepts ► report
+cli.py      ── Rich terminal report
+app.py      ── Streamlit local web UI
+```
+
+## Quick start
+
+```bash
+cd trend_finder
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+cp producer_profile.example.toml producer_profile.toml # then edit it (see below)
+
+# Anthropic credentials (pick one)
+ant auth login                       # browser sign-in, no key to paste
+export ANTHROPIC_API_KEY=sk-ant-...  # or an API key from console.anthropic.com
+
+python cli.py                        # terminal report
+streamlit run app.py                 # web UI at http://localhost:8501
+```
+
+Try it with no network and no API key first. It uses the bundled sample data and template concepts:
+
+```bash
+python cli.py --offline --no-llm
+```
+
+### CLI options
+
+| Flag | What it does |
+|---|---|
+| *(none)* | Full run: scrape → score → classify → Claude → report |
+| `--offline` | Don't scrape. Use the newest cached trends (or the bundled sample) |
+| `--no-llm` | Don't call Claude. Use the built-in template concepts (free) |
+| `--last` | Re-show the most recent saved report instantly |
+| `--json out.json` | Also save the report as JSON |
+| `--profile path.toml` | Use a different producer profile |
+| `-v` | Verbose logging (shows why a scrape failed) |
+
+## API keys and credentials
+
+All secrets come from **environment variables**. Never put them in the profile file.
+You can keep them in a `.env` file and `source` it (the file is git-ignored).
+
+| Variable | Needed for | How to get it |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Claude concepts | Run `ant auth login` instead, or create a key at console.anthropic.com → API keys |
+| `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | Reliable Reddit access (optional) | reddit.com/prefs/apps → *create another app* → type **script**. Without these TrendHook uses Reddit's public JSON, which gets throttled quickly |
+| `DISCORD_BOT_TOKEN` | Discord pain points (optional) | discord.com/developers → New Application → Bot → Reset Token. Enable **Message Content Intent**, invite the bot to servers you run or have permission for, and add channel IDs to `[pain_points].discord_channel_ids` |
+| `TRENDHOOK_MODEL` | Override the model (optional) | e.g. `claude-sonnet-5-5` for lower cost |
+| `TRENDHOOK_PROFILE` | Profile path (optional) | |
+| `TRENDHOOK_CACHE_DIR` | Cache location (optional, default `./.cache`) | |
+
+Instagram hashtag pages usually need you to be signed in. Export a `cookies.txt` from your
+browser (any "Get cookies.txt" extension) and set `[scan].cookies_file`. TikTok sometimes
+needs it too. Use a secondary account, and keep `videos_per_hashtag` low.
+
+## Customising your producer profile
+
+Everything about *you* lives in `producer_profile.toml`:
+
+```toml
+[producer]
+artist_name = "WUBLORD"
+subgenre = "riddim"                       # riddim, tearout, melodic dubstep, brostep, deathstep, color bass…
+secondary_styles = ["tearout", "trap"]
+brand_voice = "deadpan, sarcastic, secretly very helpful"
+daw = "FL Studio 2025"
+signature_tools = ["Serum 2", "OTT", "Kilohearts Disperser"]
+avoid = ["dancing", "showing my face"]
+cta_assets = ["free riddim Serum bank (link in bio)", "comment WUB for the stems"]
+
+[[tracks]]                                 # one block per track
+title = "Spaceship Riddim"
+bpm = 150
+key = "F minor"
+mood = ["wonky", "bouncy", "riddim"]       # free-form; drives audio matching
+energy = 9                                 # 1-10
+drop_at = "0:48"
+```
+
+* **Subgenre and style:** `subgenre`, `secondary_styles` and `brand_voice` shape every hook Claude writes.
+  `avoid` keeps it from suggesting formats you won't film.
+* **Tracks:** list your recent releases and WIPs. Each concept recommends one by exact title and
+  section; titles Claude makes up get flagged *not in your track list*.
+* **What to scan:** in `[scan]`, set `hashtags`, `platforms`, `videos_per_hashtag`, `max_age_days`.
+  For a riddim-only feed, try `hashtags = ["riddim", "riddimdubstep", "wonky", "dubstep"]`.
+* **Virality thresholds:** `viral_engagement_ratio` and `viral_share_rate` (see below).
+* **Communities:** in `[pain_points]`, set `subreddits` and `time_window` (`day` / `week` / `month`).
+* **Generator:** in `[generator]`, set `model` (default `claude-opus-5-5`), `effort`
+  (`low`…`max`, default `medium`), `top_formats` (default 10) and `concepts_per_day` (default 5).
+
+## How it works
+
+### 1. Trend ingestion (`scrapers/`)
+
+* `shortform.py` uses yt-dlp in metadata-only mode on each hashtag page
+  (`tiktok.com/tag/…`, `instagram.com/explore/tags/…`, `youtube.com/hashtag/…/shorts`,
+  falling back to a YouTube search). For each video it reads views, likes, comments,
+  **shares** (TikTok only; the other platforms don't expose them), the **sound used**, the
+  caption, and top comments (YouTube only, see below). Videos over 3 minutes or older than
+  `max_age_days` are dropped.
+* `pain_points.py` pulls top posts from your subreddits (and Discord channels), keeps the
+  questions and complaints ("how do I…", "…sounds empty", "help"), tags each with a topic
+  (sub bass, tearout flow, OTT, mixing…) and ranks them by score plus comments.
+* **Top comments:** yt-dlp can cap YouTube comments, but on TikTok and Instagram it
+  downloads every comment, which is slow and gets you rate-limited. So top comments are
+  only pulled for YouTube.
+
+### 2. Scoring (`engine/metrics.py`)
+
+* **Engagement ratio** = `(comments + shares) / views`
+* **Share rate** = `shares / views`
+* A video is flagged 🔥 **high virality** when it has ≥1,000 views, clears
+  `viral_engagement_ratio` (and `viral_share_rate` where shares exist), and either shares at
+  2× the floor or sits in the top 10% of its platform's batch. Shares weigh this much because
+  they're the strongest sign a format spreads beyond the creator's own followers.
+* Formats are ranked by `engagement_ratio × log10(views)`, capped at 2 per creator.
+* **Trending sounds** groups videos by audio title, skipping "original sound".
+
+### 3. Content intelligence (`engine/generator.py`)
+
+The top 10 formats, the top community questions and your profile go to Claude in **one
+request** with a strict JSON schema (structured outputs). Claude:
+
+1. Assigns each format an archetype (Before vs After, One Secret Trick, Ragebait / Debate,
+   Crowd Reaction / Drop, Sound Design Challenge) and says why it's working.
+2. Writes `concepts_per_day` concepts, each with a **visual hook**, **verbal hook** (first 2 s),
+   **CTA** (from your `cta_assets`), a script, a step-by-step **shooting guide under 30 s**,
+   caption and hashtags, and an **audio pick from your tracks**.
+
+The code then checks what the schema can't: shooting time over 30 s and track titles that aren't
+in your list get flagged in the UI. The request uses server-side refusal fallback
+(`fallbacks: "default"`), so if a request is declined it's retried on another model automatically.
+One daily run is roughly 4-8K input tokens and 4-8K output tokens, a few cents at Opus 5.5 prices.
+
+### 4. Graceful fallback
+
+Every source (each platform × hashtag, each subreddit, each Discord channel) is fetched
+separately:
+
+1. **Live.** On success, the result is saved to `.cache/` (last 14 snapshots kept).
+2. **Rate-limited, blocked or offline?** That source uses its **newest cached snapshot**.
+3. **No cache yet?** It uses the **bundled sample data** (`data/sample_trends.json`, invented placeholder posts).
+
+The report shows which sources are on fallback data and why. If Claude fails (no credentials,
+rate limit, network), you get template concepts instead of a crash.
+
+## Daily automation
+
+```bash
+# macOS / Linux crontab: 8:00 every morning, saves the report for `--last` / the web UI
+0 8 * * * cd /path/to/trend_finder && .venv/bin/python cli.py --json reports/$(date +\%F).json > /dev/null 2>&1
+```
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+The tests run fully offline. Scrapers and the Claude client are mocked.
+
+## Notes and limits
+
+* Read the platforms' terms of service. TrendHook reads public metadata only and downloads no
+  media. Keep volumes low: the defaults make about 340 requests per full run (7 hashtags × 3 platforms × 16, plus Reddit).
+* TikTok and Instagram change their sites often. When a scrape breaks, `pip install -U yt-dlp`
+  usually fixes it. Until then, the cache keeps your reports going.
+* Instagram and YouTube don't publish share counts, so engagement ratio there is comments ÷ views.
+  Compare platforms against themselves, not each other.

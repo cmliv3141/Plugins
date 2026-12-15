@@ -1,0 +1,84 @@
+# TrendHook producer profile.
+# Copy this file to `producer_profile.toml` and edit it. That copy is git-ignored.
+
+[producer]
+artist_name = "YOUR ARTIST NAME"
+# Your core sound. Examples: "riddim", "tearout", "melodic dubstep", "brostep",
+# "deathstep", "color bass", "wubstep", "hybrid trap"
+subgenre = "tearout dubstep"
+# Adjacent styles you're happy to be associated with
+secondary_styles = ["riddim", "deathstep"]
+# How you talk on camera. The generator writes hooks in this voice.
+brand_voice = "high-energy, a bit unhinged, nerdy about sound design, never gatekeeps"
+# Your DAW and go-to tools, so tutorials reference gear you actually use
+daw = "Ableton Live 12"
+signature_tools = ["Serum 2", "Vital", "OTT", "Kilohearts Disperser", "resampling chains"]
+# Formats you never want to do (e.g. you don't want to show your face)
+avoid = ["dancing", "face-cam reactions to other producers' music"]
+# What you can point people to in a CTA
+cta_assets = [
+  "free tearout Serum preset pack (link in bio)",
+  "Ableton resampling rack (comment RACK and I'll DM it)",
+  "new single on Spotify",
+]
+
+# Your own recent tracks. TrendHook matches these to each video concept.
+# mood: free-form tags. energy: 1-10. drop_at: timestamp of the drop you'd clip.
+[[tracks]]
+title = "Example Track One"
+bpm = 150
+key = "F minor"
+mood = ["aggressive", "metallic", "chaotic", "tearout"]
+energy = 10
+drop_at = "0:48"
+link = ""
+
+[[tracks]]
+title = "Example Track Two"
+bpm = 140
+key = "G minor"
+mood = ["bouncy", "wonky", "riddim", "playful"]
+energy = 8
+drop_at = "1:02"
+link = ""
+
+[[tracks]]
+title = "Example Track Three"
+bpm = 150
+key = "D minor"
+mood = ["melodic", "emotional", "cinematic", "build-up"]
+energy = 6
+drop_at = "1:30"
+link = ""
+
+[scan]
+hashtags = ["dubstep", "musicproducer", "edmproducer", "djlife", "sounddesign", "riddim", "tearout"]
+platforms = ["tiktok", "instagram", "youtube"]
+videos_per_hashtag = 15
+# Pull top comments for each video (slower, more rate-limit risk)
+fetch_comments = true
+max_comments = 5
+# Only keep videos posted within this many days (0 = no limit)
+max_age_days = 14
+# Engagement-ratio and share-rate floors for the "high virality" flag.
+# A video is also flagged if it's in the top 10% of its batch.
+viral_engagement_ratio = 0.02
+viral_share_rate = 0.01
+# Optional: a Netscape-format cookies.txt exported from your browser.
+# Instagram hashtag pages usually need this; TikTok sometimes does.
+cookies_file = ""
+
+[pain_points]
+subreddits = ["edmproduction", "dubstep", "WeAreTheMusicMakers", "ableton", "FL_Studio", "synthesizers"]
+# "day", "week" or "month"
+time_window = "week"
+posts_per_subreddit = 50
+# Optional Discord: channel IDs your bot can read (see README)
+discord_channel_ids = []
+
+[generator]
+model = "claude-opus-5-5"
+# low | medium | high | xhigh | max
+effort = "medium"
+top_formats = 10
+concepts_per_day = 5
