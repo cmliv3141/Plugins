@@ -320,6 +320,27 @@ class ProxyTest(unittest.TestCase):
         self.assertFalse(RedditClient(proxy=px).session.trust_env)
 
 
+class CheckNetworkTest(unittest.TestCase):
+    def test_any_http_reply_counts_as_reachable(self):
+        import cli
+        import proxy
+        import requests
+        px = proxy.ProxySetting(None, "test")
+        for code in (200, 301, 401, 404):
+            with mock.patch.object(requests.Session, "get", return_value=SimpleNamespace(status_code=code)):
+                self.assertIn("reachable", cli._https_status("https://api.anthropic.com/", px))
+        with mock.patch.object(requests.Session, "get", return_value=SimpleNamespace(status_code=403)):
+            self.assertIn("403", cli._https_status("https://www.instagram.com/", px))
+
+    def test_anthropic_credentials_and_model(self):
+        import anthropic
+        import cli
+        client = mock.MagicMock()
+        with mock.patch("engine.generator._client", return_value=(anthropic, client)):
+            self.assertIn("credentials work", cli._anthropic_auth(None, "claude-opus-5-5"))
+        client.models.retrieve.assert_called_once_with("claude-opus-5-5")
+
+
 class WindowsEncodingTest(unittest.TestCase):
     """Windows defaults to cp1252 for files and redirected output. Run the CLI with
     every implicit-encoding file call turned into an error and a cp1252 stdout."""
