@@ -40,7 +40,11 @@ http:
     reddit.com: 2.0
     beatport.com: 3.0
     bandcamp.com: 2.0
-  proxy: null            # e.g. "http://user:pass@host:port"
+  # auto: use the same proxy as the browser (env vars, Windows/macOS proxy
+  # settings, or a PAC script if pypac is installed). "none" = connect directly.
+  # Or give one explicitly, e.g. "http://proxy.company.com:8080"
+  proxy: auto
+  use_system_certificates: true  # trust the OS certificate store (needs truststore)
   user_agents: []        # leave empty for the built-in rotation list
 
 sources:

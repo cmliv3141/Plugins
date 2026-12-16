@@ -155,8 +155,9 @@ async def test_client_raises_on_404(cfg):
 
 
 async def test_ipv4_fallback_after_connect_timeout(cfg, monkeypatch):
-    for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.delenv(var, raising=False)
+    import core.http
+
+    monkeypatch.setattr(core.http, "resolve_proxy", lambda cfg: (None, "direct"))
 
     def broken_v6(request):
         raise httpx.ConnectTimeout("timed out")
@@ -185,3 +186,27 @@ async def test_unreachable_host_is_skipped_and_error_names_timeout(cfg, monkeypa
         with pytest.raises(FetchError, match="unreachable earlier"):
             await client.get_text("https://dead.test/b")
     assert calls["n"] == 2
+
+
+def test_proxy_resolution_order(monkeypatch):
+    import core.netconfig as nc
+
+    nc._resolve_cached.cache_clear()
+    monkeypatch.setenv("HTTPS_PROXY", "corp-proxy:8080")
+    assert nc.resolve_proxy({"proxy": None}) == ("http://corp-proxy:8080", "env HTTPS_PROXY")
+    assert nc.resolve_proxy({"proxy": "http://other:3128"})[0] == "http://other:3128"
+    assert nc.resolve_proxy({"proxy": "none"})[0] is None
+    nc._resolve_cached.cache_clear()
+    for var in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(nc.urllib.request, "getproxies", lambda: {"https": "10.0.0.5:8080"})
+    assert nc.resolve_proxy({"proxy": "auto"}) == ("http://10.0.0.5:8080", "system proxy setting")
+    nc._resolve_cached.cache_clear()
+
+
+async def test_client_sends_through_resolved_proxy(cfg, monkeypatch):
+    import core.http
+
+    monkeypatch.setattr(core.http, "resolve_proxy", lambda c: ("http://corp-proxy:8080", "test"))
+    async with PoliteClient(cfg["http"]) as client:
+        assert client.proxy == "http://corp-proxy:8080" and client.ip_mode == "any"

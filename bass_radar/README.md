@@ -16,6 +16,7 @@ plus CSV and JSON files, and an optional Spotify playlist.
 cd bass_radar
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+# work/school network with a proxy auto-config? also: pip install pypac
 
 python bassradar.py --demo --open   # preview with synthetic data, no network
 python bassradar.py --open          # real run, all enabled sources
@@ -171,21 +172,55 @@ the defaults in `core/config.py`.
 
 ## Troubleshooting: requests time out
 
-Run `python bassradar.py doctor`. It checks every site over IPv4 and IPv6,
-makes one real request each way, prints any proxy settings, and ends with a
-summary of what's wrong.
+Run the doctor (Windows: `py bassradar.py doctor`, elsewhere `python bassradar.py doctor`).
+It prints the proxy settings it can find (config, environment, Windows
+registry, PAC script), tests every site directly and through that proxy, and
+ends with a summary that says what to do.
 
-- **Broken IPv6** (the most common cause when every site times out but your
-  browser works): browsers quietly fall back to IPv4, `httpx` doesn't. With
-  `http.ip_version: auto` (the default) BassRadar now switches a site to IPv4
-  after its first failed connection. Set `ip_version: "4"` to skip that
-  first failed attempt entirely.
-- **A proxy in the environment** (`HTTPS_PROXY` etc.) that is stopped or
-  blocks these sites. Unset it, or set `http.proxy` to the right one.
-- **A VPN or firewall** blocking outbound HTTPS from Python.
+**Every site times out, even over IPv4.** Your network blocks direct
+connections and the browser goes through a proxy. This is normal on work or
+school machines. BassRadar uses the same proxy automatically
+(`http.proxy: auto`) when it can find it:
+
+- environment variables (`HTTPS_PROXY`, `ALL_PROXY`)
+- the fixed proxy in Windows settings or macOS network settings
+- a proxy auto-config (PAC) script, **only if `pypac` is installed**:
+  `py -m pip install pypac`
+
+To see what Windows uses, run these in PowerShell:
+
+```powershell
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' |
+  Select-Object ProxyEnable, ProxyServer, AutoConfigURL, AutoDetect
+netsh winhttp show proxy
+Test-NetConnection www.beatport.com -Port 443   # TcpTestSucceeded False = direct connections blocked
+```
+
+If `ProxyServer` shows `host:port`, or you know the proxy, set it explicitly:
+
+```yaml
+http:
+  proxy: "http://proxy.yourcompany.com:8080"
+```
+
+**HTTP 407 from the proxy**: it needs your login. Use
+`http://user:password@host:port`, or run a local helper such as
+[px](https://github.com/genotrance/px) that signs in with your Windows
+account and point `http.proxy` at it (`http://127.0.0.1:3128`).
+
+**Certificate errors through a proxy**: the company inspects HTTPS with its
+own certificate. `truststore` (in requirements.txt) makes BassRadar trust the
+Windows/macOS certificate store, which already has it.
+
+**Broken IPv6** (browser works, Python times out, doctor shows IPv4 TCP ok):
+`http.ip_version: auto` switches a site to IPv4 after a failed connection;
+`ip_version: "4"` always uses IPv4.
+
+If the sites don't open in your browser on that machine either, the network
+blocks them and only another network will work.
 
 A site that fails to connect `http.host_failure_limit` times (3) is skipped
-for the rest of the run, so one dead site no longer stalls the whole run.
+for the rest of the run, so one dead site doesn't stall the whole run.
 
 ## Known limitations
 
