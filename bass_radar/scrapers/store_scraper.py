@@ -64,6 +64,11 @@ class StoreScraper(BaseScraper):
                 html = await self.client.get_text(chart["url"])
             except FetchError as exc:
                 self.log.warning("chart %s failed: %s", chart.get("name"), exc)
+                if exc.status == 403:
+                    self.log.error("Beatport refused the request (HTTP 403); skipping its other charts. "
+                                   "BassRadar doesn't try to get around bot protection; see README "
+                                   "'Known limitations'.")
+                    break
                 continue
             sigs = self.parse_beatport_chart(html, chart.get("name", chart["url"]))
             out += self.apply_movement(f'beatport:{chart.get("name")}', sigs)

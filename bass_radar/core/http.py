@@ -27,7 +27,9 @@ RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504, 520, 522, 524}
 
 
 class FetchError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class HostRateLimiter:
@@ -133,12 +135,14 @@ class PoliteClient:
         if self._host_failures.get(host, 0) >= self.dead_after:
             raise FetchError(f"{method} {url} skipped: {host} unreachable earlier in this run")
         headers = dict(kwargs.pop("headers", {}) or {})
+        fixed_ua = "User-Agent" in headers  # caller wants a specific UA (e.g. Reddit's API rules)
         last_exc: Exception | None = None
 
         attempt = 0
         while attempt <= self.max_retries:
             headers.setdefault("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
-            headers["User-Agent"] = random.choice(self.user_agents)
+            if not fixed_ua:
+                headers["User-Agent"] = random.choice(self.user_agents)
             await self.limiter.wait(host)
             client = self._client_for(host)
             try:
@@ -175,11 +179,30 @@ class PoliteClient:
                 await asyncio.sleep(delay)
                 continue
             if resp.status_code >= 400:
-                raise FetchError(f"{method} {url} -> HTTP {resp.status_code}")
+                raise FetchError(f"{method} {url} -> HTTP {resp.status_code}{self.block_hint(resp)}",
+                                 status=resp.status_code)
             return resp
 
         detail = self.describe(last_exc) if last_exc else "no response"
         raise FetchError(f"{method} {url} failed: {detail}")
+
+    @staticmethod
+    def block_hint(resp: httpx.Response) -> str:
+        """Say who refused a 403: the site's bot protection or a network proxy."""
+        if resp.status_code not in (401, 403, 407, 451):
+            return ""
+        h = {k.lower(): v.lower() for k, v in resp.headers.items()}
+        body = resp.text[:3000].lower() if resp.content else ""
+        if "cf-ray" in h or "cloudflare" in h.get("server", "") or "cf-mitigated" in h:
+            return " (site's Cloudflare bot protection)"
+        if "datadome" in h.get("server", "") or "x-datadome" in h or "captcha-delivery" in body:
+            return " (site's DataDome bot protection)"
+        if "akamai" in h.get("server", "") or "akamaighost" in h.get("server", ""):
+            return " (site's Akamai bot protection)"
+        if resp.status_code == 407 or any(w in body for w in ("blocked by", "web filter", "policy", "zscaler",
+                                                             "mcafee", "bluecoat", "forcepoint")):
+            return " (probably your network's proxy/web filter)"
+        return ""
 
     @staticmethod
     def _retry_after(resp: httpx.Response) -> float | None:

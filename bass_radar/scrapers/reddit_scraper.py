@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 
+from core.http import FetchError
 from core.matching import looks_like_id, split_artist_title
 from core.models import TrackSignal, parse_datetime
 
@@ -29,6 +30,8 @@ LINK_RE = re.compile(
     r"[\w\-]+\.bandcamp\.com/track/[\w\-]+|beatport\.com/track/[\w\-]+/\d+)",
     re.I,
 )
+# Reddit's API rules ask for a descriptive, stable User-Agent rather than a browser one.
+USER_AGENT = "python:bassradar:v1.1 (personal music trend research)"
 _BRACKETS = re.compile(r"\s*[\[\(][^\]\)]*[\]\)]\s*$")
 
 
@@ -44,6 +47,7 @@ class RedditScraper(BaseScraper):
             "https://www.reddit.com/api/v1/access_token",
             data={"grant_type": "client_credentials"},
             auth=httpx.BasicAuth(cid, secret),
+            headers={"User-Agent": USER_AGENT},
         )
         return resp.json().get("access_token")
 
@@ -53,16 +57,25 @@ class RedditScraper(BaseScraper):
         limit = int(self.source_cfg.get("limit", 100))
         out: list[TrackSignal] = []
         for sub in self.source_cfg.get("subreddits", []):
+            headers = {"User-Agent": USER_AGENT}
             if token:
                 url = f"https://oauth.reddit.com/r/{sub}/top?t={t}&limit={limit}&raw_json=1"
-                headers = {"Authorization": f"Bearer {token}"}
+                headers["Authorization"] = f"Bearer {token}"
             else:
                 url = f"https://www.reddit.com/r/{sub}/top.json?t={t}&limit={limit}&raw_json=1"
-                headers = {}
             try:
                 data = await self.client.get_json(url, headers=headers)
-            except Exception as exc:  # noqa: BLE001
+            except FetchError as exc:
                 self.log.warning("r/%s failed: %s", sub, exc)
+                if exc.status == 403 and not token:
+                    self.log.error(
+                        "Reddit blocks anonymous requests from this network. Create a free 'script' app at "
+                        "https://www.reddit.com/prefs/apps and set BASSRADAR_REDDIT_CLIENT_ID and "
+                        "BASSRADAR_REDDIT_CLIENT_SECRET (see README 'Credentials'); skipping Reddit for now.")
+                    break
+                continue
+            except ValueError as exc:  # not JSON (e.g. an HTML error page)
+                self.log.warning("r/%s returned unreadable data: %s", sub, exc)
                 continue
             out += self.parse_listing(data, sub)
         return out
