@@ -73,7 +73,7 @@ _SCAN_DEFAULTS = {
     "socket_timeout": 10,
     "video_cache_hours": 12,     # reuse per-video stats fetched within this window
 }
-_NET_DEFAULTS = {"ip_version": "auto"}
+_NET_DEFAULTS = {"ip_version": "auto", "proxy": "auto", "os_certificates": True}
 _PAIN_DEFAULTS = {
     "subreddits": ["edmproduction", "dubstep", "WeAreTheMusicMakers"],
     "time_window": "week",

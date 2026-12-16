@@ -73,7 +73,7 @@ def _sample() -> dict:
 
 # Errors that say "this whole platform is unreachable right now", not "this one tag is empty".
 _PLATFORM_DOWN = ("timed out", "timeout", "connection", "unable to connect", "network is unreachable",
-                  "name or service not known", "getaddrinfo", "login", "rate limited", "429", "403")
+                  "name or service not known", "getaddrinfo", "login", "rate limited", "429", "403", "407", "proxy")
 
 
 class _Breaker:
@@ -154,7 +154,8 @@ def collect_trends(cfg: Config, *, offline: bool = False, progress: Callable[[st
                 None if offline else (lambda p=platform, t=tag: [v.to_dict() for v in scrape_hashtag(p, t, scan, video_cache)]),
                 lambda p=platform, t=tag: [v for v in sample["videos"] if v["platform"] == p and v["hashtag"] == t],
             ))
-    reddit = RedditClient(cfg.reddit_client_id, cfg.reddit_client_secret)
+    px = scan.get("_proxy")
+    reddit = RedditClient(cfg.reddit_client_id, cfg.reddit_client_secret, px)
     for sub in pp["subreddits"]:
         jobs.append(_Job(
             "reddit", "pain_points", f"reddit_{sub}",
@@ -165,7 +166,7 @@ def collect_trends(cfg: Config, *, offline: bool = False, progress: Callable[[st
     for ch in pp.get("discord_channel_ids") or []:
         jobs.append(_Job(
             "discord", "pain_points", f"discord_{ch}",
-            None if (offline or not token) else (lambda c=str(ch): [p.to_dict() for p in scrape_discord_channel(token, c)]),
+            None if (offline or not token) else (lambda c=str(ch): [p.to_dict() for p in scrape_discord_channel(token, c, proxy=px)]),
             lambda: [],
         ))
 

@@ -78,9 +78,10 @@ def _check(resp: requests.Response, what: str) -> None:
 
 
 class RedditClient:
-    def __init__(self, client_id: str | None = None, client_secret: str | None = None):
+    def __init__(self, client_id: str | None = None, client_secret: str | None = None, proxy=None):
         self.session = requests.Session()
         self.session.headers["User-Agent"] = USER_AGENT
+        _use_proxy(self.session, proxy)
         self.base = "https://www.reddit.com"
         self._client_id, self._client_secret = client_id, client_secret
         self._authed = False
@@ -145,10 +146,22 @@ def scrape_subreddit(client: RedditClient, subreddit: str, window: str, limit: i
     return out
 
 
-def scrape_discord_channel(token: str, channel_id: str, limit: int = 100) -> list[PainPoint]:
+def _use_proxy(session: requests.Session, proxy) -> None:
+    """Apply a proxy.ProxySetting: an explicit proxy, forced direct, or env defaults."""
+    if proxy is None:
+        return
+    if proxy.url:
+        session.proxies.update(proxy.requests_proxies())
+    elif proxy.forced_direct:
+        session.trust_env = False
+
+
+def scrape_discord_channel(token: str, channel_id: str, limit: int = 100, proxy=None) -> list[PainPoint]:
     url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
+    session = requests.Session()
+    _use_proxy(session, proxy)
     try:
-        r = requests.get(
+        r = session.get(
             url,
             headers={"Authorization": f"Bot {token}", "User-Agent": USER_AGENT},
             params={"limit": min(limit, 100)},

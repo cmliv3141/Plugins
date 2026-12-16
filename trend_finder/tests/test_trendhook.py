@@ -270,6 +270,56 @@ class SpeedTest(unittest.TestCase):
         self.assertIn("IPv4", msg)
 
 
+class ProxyTest(unittest.TestCase):
+    CLEAN = {k: "" for k in ("TRENDHOOK_PROXY", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+                             "HTTP_PROXY", "http_proxy")}
+
+    def _resolve(self, configured, **env):
+        import proxy
+        with mock.patch.dict(os.environ, {**self.CLEAN, **env}), \
+             mock.patch.object(proxy.urllib.request, "getproxies", return_value={}), \
+             mock.patch.object(proxy, "windows_proxy_settings", return_value={}), \
+             mock.patch.object(proxy.sys, "platform", "linux"):
+            return proxy.resolve(configured)
+
+    def test_resolution_order(self):
+        self.assertEqual(self._resolve("auto").url, None)
+        self.assertEqual(self._resolve("auto", HTTPS_PROXY="corp:3128").url, "http://corp:3128")
+        self.assertEqual(self._resolve("http://p:8080", HTTPS_PROXY="corp:3128").url, "http://p:8080")
+        px = self._resolve("http://p:8080", TRENDHOOK_PROXY="socks5://u:pw@s:1080")
+        self.assertEqual((px.url, px.source), ("socks5://u:pw@s:1080", "TRENDHOOK_PROXY"))
+        self.assertEqual(px.masked, "socks5://u:***@s:1080")
+        direct = self._resolve("none", HTTPS_PROXY="corp:3128")
+        self.assertTrue(direct.forced_direct and direct.url is None)
+
+    def test_system_proxy_setting(self):
+        import proxy
+        with mock.patch.dict(os.environ, self.CLEAN), \
+             mock.patch.object(proxy.urllib.request, "getproxies", return_value={"https": "10.0.0.1:8080"}):
+            self.assertEqual(proxy.resolve("auto").url, "http://10.0.0.1:8080")
+
+    def test_every_client_uses_the_proxy(self):
+        import proxy
+        from scrapers import shortform
+        from scrapers.pain_points import RedditClient
+        px = proxy.ProxySetting("http://u:pw@p:8080", "test")
+        scan = {**load_config().scan, "_proxy": px}
+        self.assertEqual(shortform._ydl_opts(scan, flat=True)["proxy"], "http://u:pw@p:8080")
+        self.assertEqual(RedditClient(proxy=px).session.proxies["https"], "http://u:pw@p:8080")
+        import anthropic
+        with mock.patch.object(anthropic, "DefaultHttpxClient") as hc, mock.patch.object(anthropic, "Anthropic"):
+            generator._client(px)
+        hc.assert_called_once_with(proxy="http://u:pw@p:8080")
+
+    def test_forced_direct_ignores_env_proxy(self):
+        import proxy
+        from scrapers import shortform
+        from scrapers.pain_points import RedditClient
+        px = proxy.ProxySetting(None, "none", forced_direct=True)
+        self.assertEqual(shortform._ydl_opts({**load_config().scan, "_proxy": px}, flat=True)["proxy"], "")
+        self.assertFalse(RedditClient(proxy=px).session.trust_env)
+
+
 class WindowsEncodingTest(unittest.TestCase):
     """Windows defaults to cp1252 for files and redirected output. Run the CLI with
     every implicit-encoding file call turned into an error and a cp1252 stdout."""

@@ -159,13 +159,18 @@ def build_prompt(cfg: Config, formats: list[TrendVideo], pain_points: list[PainP
     )
 
 
-def _client():
+def _client(px=None):
     try:
         import anthropic
     except ImportError as e:
         raise GeneratorError("The anthropic package isn't installed: pip install -r requirements.txt") from e
     try:
-        return anthropic, anthropic.Anthropic()
+        kwargs = {}
+        if px is not None and px.url:
+            kwargs["http_client"] = anthropic.DefaultHttpxClient(proxy=px.url)
+        elif px is not None and px.forced_direct:
+            kwargs["http_client"] = anthropic.DefaultHttpxClient(trust_env=False)
+        return anthropic, anthropic.Anthropic(**kwargs)
     except Exception as e:  # e.g. no credentials found at all
         raise GeneratorError(f"Couldn't create the Anthropic client ({e}). Run `ant auth login` or set ANTHROPIC_API_KEY.") from e
 
@@ -174,7 +179,7 @@ def generate(cfg: Config, formats: list[TrendVideo], pain_points: list[PainPoint
     """Call Claude and return {"formats": [...], "concepts": [...], "model": str}."""
     if not formats:
         raise GeneratorError("No trend data to analyse.")
-    anthropic, client = _client()
+    anthropic, client = _client(cfg.scan.get("_proxy"))
     gen = cfg.generator
     model = gen["model"]
     n = int(gen["concepts_per_day"])
@@ -207,6 +212,9 @@ def generate(cfg: Config, formats: list[TrendVideo], pain_points: list[PainPoint
     except anthropic.APIConnectionError as e:
         cause = e.__cause__ or e.__context__
         detail = f"{type(cause).__name__}: {cause}" if cause else str(e)
+        if "407" in detail:
+            raise GeneratorError("The proxy rejected the login for api.anthropic.com (407). Set the proxy as "
+                                 "http://user:password@host:port in TRENDHOOK_PROXY.") from e
         raise GeneratorError(f"Couldn't reach the Anthropic API ({detail[:200]}). If you're behind a proxy or "
                              "firewall, allow api.anthropic.com. Run `python cli.py --check-network` to diagnose.") from e
     except TypeError as e:  # credentials not configured at all

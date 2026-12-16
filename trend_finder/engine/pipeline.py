@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 import netcheck
+import proxy
 from config import Config
 from scrapers import collect_trends
 from scrapers.cache import Cache
@@ -28,7 +29,15 @@ def run(
     no_llm: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    network = "offline" if (offline and no_llm) else netcheck.apply(cfg.network.get("ip_version", "auto"))
+    if offline and no_llm:
+        network, px = "offline", proxy.ProxySetting(None, "offline")
+    else:
+        px = proxy.resolve(cfg.network.get("proxy", "auto"))
+        if cfg.network.get("os_certificates", True):
+            proxy.use_os_certificates()
+        network = netcheck.apply(cfg.network.get("ip_version", "auto"), px.url)
+        network = f"proxy {px.masked} ({px.source}); {network}" if px.url else f"{px.source}; {network}"
+    cfg.scan["_proxy"] = px
     log.info("network: %s", network)
     ingest = collect_trends(cfg, offline=offline, progress=progress)
     videos = score_videos(
