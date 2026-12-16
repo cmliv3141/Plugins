@@ -28,7 +28,7 @@ from models import PainPoint, TrendVideo
 from .cache import Cache
 from .errors import RateLimited, ScrapeError
 from .pain_points import RedditClient, rank_pain_points, scrape_discord_channel, scrape_subreddit
-from .shortform import VideoCache, scrape_hashtag
+from .shortform import VideoCache, scrape_hashtag, scrape_tiktok_creator
 
 log = logging.getLogger(__name__)
 
@@ -187,7 +187,17 @@ def collect_trends(cfg: Config, *, offline: bool = False, progress: Callable[[st
     video_cache = VideoCache(cache, float(scan.get("video_cache_hours", 12)))
 
     jobs: list[_Job] = []
+    creators = [c.strip().lstrip("@") for c in scan.get("tiktok_creators") or [] if c.strip()]
     for platform in scan["platforms"]:
+        if platform == "tiktok" and creators:
+            # TikTok hashtag pages don't work in yt-dlp any more; watch accounts instead.
+            for handle in creators:
+                jobs.append(_Job(
+                    "tiktok", "videos", f"tiktok_@{handle}",
+                    None if offline else (lambda h=handle: [v.to_dict() for v in scrape_tiktok_creator(h, scan, video_cache)]),
+                    lambda: [v for v in sample["videos"] if v["platform"] == "tiktok"][:3],
+                ))
+            continue
         for tag in scan["hashtags"]:
             jobs.append(_Job(
                 platform, "videos", f"{platform}_{tag}",
@@ -244,8 +254,13 @@ def collect_trends(cfg: Config, *, offline: bool = False, progress: Callable[[st
     out = IngestResult()
     seen: set[tuple[str, str]] = set()
     points: list[PainPoint] = []
+    # Bundled sample data is invented. Once any real data exists for a kind of
+    # source (videos or pain points), don't mix samples into it.
+    real_kinds = {j.kind for j, (st, _) in zip(jobs, results) if st.status in ("live", "cache")}  # type: ignore[misc]
     for job, res in zip(jobs, results):
         status, items = res  # type: ignore[misc]
+        if status.status == "sample" and job.kind in real_kinds:
+            status.status, status.count, status.fetched_at, items = "failed", 0, "", []
         out.sources.append(status)
         if job.kind == "videos":
             for d in items:

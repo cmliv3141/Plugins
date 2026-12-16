@@ -80,9 +80,21 @@ You can keep them in a `.env` file and `source` it (the file is git-ignored).
 | `TRENDHOOK_PROFILE` | Profile path (optional) | |
 | `TRENDHOOK_CACHE_DIR` | Cache location (optional, default `./.cache`) | |
 
-Instagram hashtag pages usually need you to be signed in. Export a `cookies.txt` from your
-browser (any "Get cookies.txt" extension) and set `[scan].cookies_file`. TikTok sometimes
-needs it too. Use a secondary account, and keep `videos_per_hashtag` low.
+### What works on each platform (December 2026)
+
+| Platform | Status | What to do |
+|---|---|---|
+| **YouTube Shorts** | Hashtag pages work. Newest uploads fill in when the hashtag's top Shorts are older than `max_age_days` | If you see "bot check" or "sign in", export `cookies.txt` (below) |
+| **TikTok** | Hashtag pages **don't work** in yt-dlp any more (TikTok locked the API it used). Creator pages work, with views, comments, shares and sound | List accounts to watch in `[scan].tiktok_creators` |
+| **Instagram** | Hashtag pages **don't work** in yt-dlp, even with cookies | Leave `instagram` out of `[scan].platforms` |
+| **Reddit** | The JSON API often answers 403 on company or cloud networks; TrendHook then reads the RSS feed instead (no scores, Reddit's own top order) | For scores, add `REDDIT_CLIENT_ID` / `REDDIT_CLIENT_SECRET` |
+
+**cookies.txt:** in a browser where you're signed in, use a "Get cookies.txt LOCALLY"
+extension to export cookies for youtube.com (and tiktok.com if needed), save the file, and set
+`cookies_file = 'C:\Users\you\cookies.txt'`. Use a secondary account.
+
+When a platform fails, the report's "Fallback data" table says why and what to change. Once
+any real data exists, the bundled sample videos are no longer mixed into the report.
 
 ## Customising your producer profile
 
@@ -123,13 +135,13 @@ drop_at = "0:48"
 
 ### 1. Trend ingestion (`scrapers/`)
 
-* `shortform.py` uses yt-dlp in metadata-only mode on each hashtag page
-  (`tiktok.com/tag/…`, `instagram.com/explore/tags/…`, `youtube.com/hashtag/…/shorts`,
-  falling back to a YouTube search). For each video it reads views, likes, comments,
+* `shortform.py` uses yt-dlp in metadata-only mode on each YouTube hashtag page
+  (`youtube.com/hashtag/…/shorts`, topped up with the newest `#tag #shorts` uploads) and on
+  the TikTok accounts in `tiktok_creators` (see the table above for TikTok and Instagram hashtags). For each video it reads views, likes, comments,
   **shares** (TikTok only; the other platforms don't expose them), the **sound used**, the
   caption, and top comments (YouTube only, see below). Videos over 3 minutes or older than
-  `max_age_days` are dropped. TikTok's hashtag listing already includes every stat, so it
-  costs one request per hashtag. YouTube videos need one extra request each, run in parallel
+  `max_age_days` are dropped. A TikTok creator page already includes every stat, so it
+  costs one request per creator. YouTube videos need one extra request each, run in parallel
   and reused across hashtags and for `video_cache_hours`.
 * `pain_points.py` pulls top posts from your subreddits (and Discord channels), keeps the
   questions and complaints ("how do I…", "…sounds empty", "help"), tags each with a topic
