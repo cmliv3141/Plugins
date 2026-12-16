@@ -83,6 +83,9 @@ def _ydl_opts(scan: dict[str, Any], *, flat: bool, with_comments: bool = False) 
         )
     if scan.get("cookies_file"):
         opts["cookiefile"] = scan["cookies_file"]
+    px = scan.get("_proxy")
+    if px is not None and px.ytdlp_value() is not None:
+        opts["proxy"] = px.ytdlp_value()
     return opts
 
 

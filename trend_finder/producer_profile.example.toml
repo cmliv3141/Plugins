@@ -84,6 +84,18 @@ video_cache_hours = 12     # reuse a video's stats if fetched this recently (0 =
 # every request hanging until it times out) and switch to IPv4. "4": always IPv4.
 # "any": leave it to the system.
 ip_version = "auto"
+# Proxy for all traffic (TikTok, Instagram, YouTube, Reddit, Discord, Claude).
+#   "auto"  use the same proxy as your browser: HTTPS_PROXY env var, then the
+#           Windows/macOS proxy setting, then a PAC script (needs: pip install pypac)
+#   "none"  always connect directly
+#   a URL   e.g. "http://proxy.example.com:8080" or "socks5://127.0.0.1:1080"
+# If your proxy needs a username and password, don't put them here; set the
+# TRENDHOOK_PROXY environment variable instead (it overrides this setting):
+#   $env:TRENDHOOK_PROXY = "http://user:password@proxy.example.com:8080"
+proxy = "auto"
+# Trust the operating system's certificates (needed when a company proxy
+# inspects HTTPS with its own certificate).
+os_certificates = true
 
 [pain_points]
 subreddits = ["edmproduction", "dubstep", "WeAreTheMusicMakers", "ableton", "FL_Studio", "synthesizers"]

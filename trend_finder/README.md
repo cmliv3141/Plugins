@@ -75,6 +75,7 @@ You can keep them in a `.env` file and `source` it (the file is git-ignored).
 | `ANTHROPIC_API_KEY` | Claude concepts | Run `ant auth login` instead, or create a key at console.anthropic.com → API keys |
 | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET` | Reliable Reddit access (optional) | reddit.com/prefs/apps → *create another app* → type **script**. Without these TrendHook uses Reddit's public JSON, which gets throttled quickly |
 | `DISCORD_BOT_TOKEN` | Discord pain points (optional) | discord.com/developers → New Application → Bot → Reset Token. Enable **Message Content Intent**, invite the bot to servers you run or have permission for, and add channel IDs to `[pain_points].discord_channel_ids` |
+| `TRENDHOOK_PROXY` | Proxy for all traffic (optional, overrides the profile) | e.g. `http://user:password@proxy.example.com:8080`. See [Proxy](#proxy) |
 | `TRENDHOOK_MODEL` | Override the model (optional) | e.g. `claude-sonnet-5-5` for lower cost |
 | `TRENDHOOK_PROFILE` | Profile path (optional) | |
 | `TRENDHOOK_CACHE_DIR` | Cache location (optional, default `./.cache`) | |
@@ -176,12 +177,52 @@ separately:
 The report shows which sources are on fallback data and why. If Claude fails (no credentials,
 rate limit, network), you get template concepts instead of a crash.
 
+## Proxy
+
+TrendHook can send all its traffic (TikTok, Instagram, YouTube, Reddit, Discord and Claude)
+through a proxy. Set it in `producer_profile.toml`:
+
+```toml
+[network]
+proxy = "auto"      # default: use the same proxy as your browser
+# proxy = "http://proxy.example.com:8080"
+# proxy = "socks5://127.0.0.1:1080"     # needs: pip install pysocks socksio
+# proxy = "none"    # always connect directly
+```
+
+`auto` looks for the `HTTPS_PROXY` environment variable, then the Windows or macOS proxy
+setting, then a proxy auto-config (PAC) script (`pip install pypac` for that one).
+
+If the proxy needs a **username and password**, keep them out of the profile and set an
+environment variable instead. It overrides the profile setting:
+
+```powershell
+# PowerShell, current window only
+$env:TRENDHOOK_PROXY = "http://user:password@proxy.example.com:8080"
+# or save it for your Windows account (open a new window afterwards)
+setx TRENDHOOK_PROXY "http://user:password@proxy.example.com:8080"
+```
+
+Passwords with special characters (`@ : / #`) must be URL-encoded, e.g. `p@ss` → `p%40ss`.
+Reports and `--check-network` show the proxy with the password hidden.
+
+Company proxies that inspect HTTPS use their own certificate. TrendHook trusts your operating
+system's certificates (via `truststore`, `[network].os_certificates = true`), so that works
+without extra setup.
+
+Run `python cli.py --check-network` to see which proxy TrendHook picked, where it came from,
+and whether each site loads through it. A `407` means the proxy wants a login; "proxy refused"
+on every site usually means a wrong host or port.
+
+Residential or rotating proxies can also help when TikTok or Instagram rate-limit your home IP.
+
 ## Speed
 
 A full scan should take a few minutes. The report header shows how long it took and the
 slowest sources. If runs are slow:
 
-1. Run `python cli.py --check-network`. If it shows IPv6 failing while IPv4 works, that's the
+1. Run `python cli.py --check-network`. If no direct connections work, your network needs a
+   proxy: see [Proxy](#proxy). If it shows IPv6 failing while IPv4 works, that's the
    usual cause of hours-long runs: each request waits for IPv6 to time out before trying IPv4.
    `[network] ip_version = "auto"` (the default) detects this and switches to IPv4; set it to
    `"4"` to force it.

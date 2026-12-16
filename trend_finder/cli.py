@@ -131,26 +131,72 @@ def render(report: dict) -> None:
         console.print(Panel(body, title=f"{i}. {c['title']}", subtitle=c.get("archetype_name", ""), border_style="magenta"))
 
 
-def check_network() -> int:
+def _https_status(url: str, px) -> str:
+    """One real HTTPS request (through the proxy if there is one)."""
+    import requests
+
+    session = requests.Session()
+    if px.url:
+        session.proxies.update(px.requests_proxies())
+    elif px.forced_direct:
+        session.trust_env = False
+    try:
+        r = session.get(url, timeout=8, headers={"User-Agent": "Mozilla/5.0 TrendHook-check"}, allow_redirects=False)
+    except requests.exceptions.ProxyError as e:
+        return "[red]proxy refused[/]" + (" (407: proxy needs a username/password)" if "407" in str(e) else f" ({type(e.__cause__ or e).__name__})")
+    except requests.exceptions.SSLError:
+        return "[red]certificate error[/] (install truststore: pip install truststore)"
+    except requests.exceptions.ConnectTimeout:
+        return "[red]timed out[/]"
+    except requests.exceptions.RequestException as e:
+        return f"[red]{type(e).__name__}[/]"
+    color = "green" if r.status_code < 400 else "yellow"
+    return f"[{color}]HTTP {r.status_code}[/]"
+
+
+def check_network(cfg) -> int:
     import netcheck
+    import proxy
+
+    px = proxy.resolve(cfg.network.get("proxy", "auto"))
+    certs = cfg.network.get("os_certificates", True) and proxy.use_os_certificates()
+    console.print(f"[bold]Proxy:[/] {px.masked}  [dim]({px.source})[/]")
+    console.print(f"[bold]Certificates:[/] {'operating system store' if certs else 'Python bundle (certifi)'}")
+    win = proxy.windows_proxy_settings()
+    if win:
+        shown = {k: (proxy.mask(str(v)) if isinstance(v, str) else v) for k, v in win.items()}
+        console.print(f"[bold]Windows proxy settings:[/] {shown}")
 
     hosts = ("www.tiktok.com", "www.instagram.com", "www.youtube.com", "www.reddit.com", "api.anthropic.com")
-    t = Table(title="Network check (TCP connect, 3 s timeout)", box=box.SIMPLE_HEAD)
-    for c in ("Host", "IPv4", "IPv6"):
-        t.add_column(c)
-    results = netcheck.probe(hosts)
-    for r in results:
-        color = lambda x: "green" if x == "ok" else ("dim" if x == "no address" else "red")  # noqa: E731
-        t.add_row(r.host, f"[{color(r.ipv4)}]{r.ipv4}[/]", f"[{color(r.ipv6)}]{r.ipv6}[/]")
+    t = Table(title="Network check", box=box.SIMPLE_HEAD)
+    t.add_column("Host")
+    t.add_column("HTTPS via " + ("proxy" if px.url else "direct"))
+    if not px.url:
+        t.add_column("TCP IPv4")
+        t.add_column("TCP IPv6")
+    color = lambda x: "green" if x == "ok" else ("dim" if x == "no address" else "red")  # noqa: E731
+    https = {h: _https_status(f"https://{h}/", px) for h in hosts}
+    probes = {r.host: r for r in netcheck.probe(hosts)} if not px.url else {}
+    for h in hosts:
+        row = [h, https[h]]
+        if h in probes:
+            r = probes[h]
+            row += [f"[{color(r.ipv4)}]{r.ipv4}[/]", f"[{color(r.ipv6)}]{r.ipv6}[/]"]
+        t.add_row(*row)
     console.print(t)
-    if netcheck.proxy_in_use():
-        console.print("A proxy is set in your environment; requests go through it.")
-    if any(r.ipv4 == "ok" and r.ipv6.startswith("fail") for r in results):
+
+    if px.url and any("407" in v for v in https.values()):
+        console.print("[yellow]The proxy wants a login.[/] Put it in the URL: "
+                      "TRENDHOOK_PROXY=http://user:password@host:port")
+    elif px.url and all("proxy refused" in v or "timed out" in v for v in https.values()):
+        console.print("[red]Nothing gets through the proxy.[/] Check the host and port, and that it's an HTTP(S) "
+                      "proxy (for SOCKS use socks5://host:port and pip install pysocks socksio).")
+    if probes and any(r.ipv4 == "ok" and r.ipv6.startswith("fail") for r in probes.values()):
         console.print("[yellow]IPv6 is broken here.[/] TrendHook switches to IPv4 automatically "
-                      "([network] ip_version = \"auto\"). Set it to \"4\" to always use IPv4.")
-    blocked = [r.host for r in results if r.ipv4 != "ok" and r.ipv6 != "ok"]
-    if blocked:
-        console.print(f"[red]Unreachable:[/] {', '.join(blocked)}. A firewall, VPN or school/work network may be blocking them.")
+                      "([network] ip_version = \"auto\").")
+    if not px.url and probes and all(r.ipv4 != "ok" and r.ipv6 != "ok" for r in probes.values()):
+        console.print("[red]No direct connections get out.[/] This network probably requires a proxy. "
+                      "Set [network] proxy in your profile or TRENDHOOK_PROXY (see README > Proxy).")
     return 0
 
 
@@ -182,11 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError) as e:
         console.print(f"[red]Config error:[/] {e}")
         return 2
+    if args.check_network:
+        return check_network(cfg)
     if cfg.profile_path.name.endswith(".example.toml"):
         console.print("[yellow]Using the example profile. Copy producer_profile.example.toml to producer_profile.toml and make it yours.[/]")
-
-    if args.check_network:
-        return check_network()
 
     if args.last:
         hit = Cache(cfg.cache_dir).load_latest_report()

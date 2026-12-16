@@ -68,7 +68,7 @@ def force_ipv4() -> None:
     _forced = True
 
 
-def apply(setting: str = "auto") -> str:
+def apply(setting: str = "auto", proxy_url: str | None = None) -> str:
     """Apply the [network].ip_version setting. Returns a one-line description."""
     setting = str(setting).lower()
     if setting == "4":
@@ -76,8 +76,8 @@ def apply(setting: str = "auto") -> str:
         return "IPv4 forced by config"
     if setting in ("6", "any", "off"):
         return "IPv4/IPv6 left to the system"
-    if proxy_in_use():
-        return "proxy configured; IP version left to the proxy"
+    if proxy_url or proxy_in_use():
+        return "IP version left to the proxy"
     results = probe(PROBE_HOSTS[:1])
     r = results[0]
     if r.ipv4 == "ok" and r.ipv6.startswith("fail"):
