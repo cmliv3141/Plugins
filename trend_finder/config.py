@@ -65,6 +65,7 @@ _SCAN_DEFAULTS = {
     "viral_engagement_ratio": 0.02,
     "viral_share_rate": 0.01,
     "cookies_file": "",
+    "tiktok_creators": [],
     # Speed controls
     "platform_concurrency": 2,   # hashtags fetched at once per platform
     "video_workers": 4,          # per-video metadata requests at once, per hashtag

@@ -126,9 +126,52 @@ class RedditClient:
         return [c["data"] for c in children if c.get("kind") == "t3"]
 
 
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+def _rss_posts(session: requests.Session, subreddit: str, window: str, limit: int) -> list[dict[str, Any]]:
+    """Reddit's RSS feed often works when the JSON API answers 403 (it blocks
+    anonymous JSON from many company and cloud networks). It has no scores, so
+    posts keep Reddit's own top order instead."""
+    import html
+    import xml.etree.ElementTree as ET
+
+    url = f"https://www.reddit.com/r/{subreddit}/top/.rss"
+    try:
+        r = session.get(url, params={"t": window, "limit": min(limit, 100)}, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise ScrapeError(f"r/{subreddit} RSS: {e}") from e
+    _check(r, f"r/{subreddit} RSS")
+    try:
+        root = ET.fromstring(r.content)
+    except ET.ParseError as e:
+        raise ScrapeError(f"r/{subreddit} RSS: not a feed (login wall?)") from e
+    entries = root.findall(f"{_ATOM}entry")
+    posts = []
+    for rank, e in enumerate(entries):
+        content = e.findtext(f"{_ATOM}content") or ""
+        text = re.sub(r"<[^>]+>", " ", html.unescape(content))
+        text = re.sub(r"\s+", " ", text).replace("submitted by", "").strip()
+        link = e.find(f"{_ATOM}link")
+        posts.append({
+            "title": e.findtext(f"{_ATOM}title") or "",
+            "selftext": text[:600],
+            "permalink": (link.get("href") if link is not None else "").replace("https://www.reddit.com", ""),
+            "score": len(entries) - rank,      # RSS has no score; keep the feed's top order
+            "num_comments": 0,
+        })
+    return posts
+
+
 def scrape_subreddit(client: RedditClient, subreddit: str, window: str, limit: int) -> list[PainPoint]:
     out = []
-    for p in client.top_posts(subreddit, window, limit):
+    try:
+        posts = client.top_posts(subreddit, window, limit)
+    except ScrapeError as e:
+        if "HTTP 403" not in str(e) or client._authed:
+            raise
+        posts = _rss_posts(client.session, subreddit, window, limit)
+    for p in posts:
         title, body = p.get("title", ""), p.get("selftext", "")
         if p.get("stickied") or not is_pain_point(title, body):
             continue

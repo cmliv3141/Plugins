@@ -53,7 +53,12 @@ link = ""
 
 [scan]
 hashtags = ["dubstep", "musicproducer", "edmproducer", "djlife", "sounddesign", "riddim", "tearout"]
-platforms = ["tiktok", "instagram", "youtube"]
+# "instagram" is left out: its hashtag pages no longer work in yt-dlp, even with cookies.
+platforms = ["tiktok", "youtube"]
+# TikTok's hashtag pages no longer work in yt-dlp, so TikTok trends come from the
+# latest videos of accounts you watch. List 10-30 creators in your niche (big and
+# small producers, DJs, sound-design accounts). Leave empty to try hashtags anyway.
+tiktok_creators = []   # e.g. ["someproducer", "anotherdj"]
 videos_per_hashtag = 15
 # Pull top comments for each video (slower, more rate-limit risk)
 fetch_comments = true

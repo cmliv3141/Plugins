@@ -111,8 +111,9 @@ class FallbackTest(unittest.TestCase):
             with mock.patch("scrapers.scrape_hashtag", side_effect=RateLimited("HTTP 429")):
                 r = collect_trends(cfg)
             status = {s.source: s.status for s in r.sources}
-            self.assertEqual(status, {"tiktok_dubstep": "cache", "tiktok_riddim": "sample"})
-            self.assertIn("cached1", [v.video_id for v in r.videos])
+            # Real (cached) data exists, so invented sample videos aren't mixed in.
+            self.assertEqual(status, {"tiktok_dubstep": "cache", "tiktok_riddim": "failed"})
+            self.assertEqual([v.video_id for v in r.videos], ["cached1"])
             self.assertTrue(all("rate limited" in s.error for s in r.sources))
 
     def test_live_success_is_cached(self):
@@ -202,8 +203,8 @@ class SpeedTest(unittest.TestCase):
 
         cache = shortform.VideoCache()
         with mock.patch.object(shortform, "_extract", side_effect=fake) as ex:
-            a = shortform.scrape_hashtag("youtube", "dubstep", self._scan(), cache)
-            b = shortform.scrape_hashtag("youtube", "riddim", self._scan(), cache)
+            a = shortform.scrape_hashtag("youtube", "dubstep", self._scan(videos_per_hashtag=6), cache)
+            b = shortform.scrape_hashtag("youtube", "riddim", self._scan(videos_per_hashtag=6), cache)
         self.assertEqual((len(a), len(b)), (6, 6))
         self.assertEqual(ex.call_count, 2 + 6)  # two hashtag pages, each video only once
 
@@ -384,6 +385,75 @@ class PreflightTest(unittest.TestCase):
                 self.assertIsNone(proxy.windows_dotnet_proxy()[0])
             with run("DIRECT"):
                 self.assertIsNone(proxy.windows_dotnet_proxy()[0])
+
+
+class PlatformFixesTest(unittest.TestCase):
+    def test_youtube_tops_up_with_recent_uploads_and_explains_drops(self):
+        from scrapers import shortform
+        old = {"entries": [{"id": f"o{i}", "view_count": 9000, "comment_count": 9, "upload_date": "20200101",
+                            "duration": 30} for i in range(5)]}
+        new = {"entries": [{"id": f"n{i}", "view_count": 9000, "comment_count": 9,
+                            "upload_date": time.strftime("%Y%m%d"), "duration": 30} for i in range(5)]}
+        pages = []
+
+        def fake(url, opts):
+            pages.append(url)
+            return new if url.startswith("ytsearchdate") else (old if "hashtag" in url else {"entries": []})
+
+        scan = {**load_config().scan, "videos_per_hashtag": 5, "max_age_days": 14}
+        with mock.patch.object(shortform, "_extract", side_effect=fake):
+            vids = shortform.scrape_hashtag("youtube", "dubstep", scan, shortform.VideoCache())
+        self.assertEqual(sorted(v.video_id for v in vids), [f"n{i}" for i in range(5)])
+        self.assertTrue(pages[-1].startswith("ytsearchdate"))
+
+        with mock.patch.object(shortform, "_extract", return_value=old):
+            with self.assertRaises(ScrapeError) as cm:
+                shortform.scrape_listing("youtube", "https://www.youtube.com/hashtag/x/shorts", "#x", scan)
+        self.assertIn("5 older than max_age_days=14", str(cm.exception))
+
+    def test_known_errors_are_explained(self):
+        from scrapers import shortform
+        with mock.patch.object(shortform, "_extract", side_effect=ScrapeError("[tiktok:tag] dubstep: No working app info is available")):
+            with self.assertRaises(ScrapeError) as cm:
+                shortform.scrape_hashtag("tiktok", "dubstep", load_config().scan)
+        self.assertIn("tiktok_creators", str(cm.exception))
+        self.assertIn("cookies_file", shortform.explain("youtube", "Sign in to confirm you're not a bot"))
+
+    def test_tiktok_creators_replace_hashtags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _cfg(tmp)
+            cfg.scan.update(platforms=["tiktok"], tiktok_creators=["@someproducer", "otherdj"])
+            cfg.pain_points.update(subreddits=[])
+            with mock.patch("scrapers.scrape_tiktok_creator", side_effect=lambda h, s, c: [TrendVideo("tiktok", h, "")]) as live, \
+                 mock.patch("scrapers.scrape_hashtag") as tags:
+                r = collect_trends(cfg)
+            tags.assert_not_called()
+            self.assertEqual(sorted(c.args[0] for c in live.call_args_list), ["otherdj", "someproducer"])
+            self.assertEqual({s.source for s in r.sources}, {"tiktok_@someproducer", "tiktok_@otherdj"})
+
+    def test_tiktok_creator_listing_has_stats(self):
+        from scrapers import shortform
+        listing = {"entries": [{"id": "1", "view_count": 50000, "comment_count": 500, "repost_count": 900,
+                                "timestamp": int(time.time()), "track": "Wub", "description": "x"}]}
+        with mock.patch.object(shortform, "_extract", return_value=listing) as ex:
+            v = shortform.scrape_tiktok_creator("@someproducer", load_config().scan)[0]
+        self.assertEqual(ex.call_args.args[0], "https://www.tiktok.com/@someproducer")
+        self.assertEqual((v.shares, v.hashtag, v.upload_date), (900, "@someproducer", time.strftime("%Y%m%d", time.gmtime())))
+
+    def test_reddit_403_falls_back_to_rss(self):
+        from scrapers import pain_points
+        feed = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><title>How do I mix sub bass?</title><link href="https://www.reddit.com/r/x/comments/1/a/"/>
+          <content type="html">&lt;p&gt;it is muddy&lt;/p&gt;</content></entry>
+          <entry><title>New track out</title><link href="https://www.reddit.com/r/x/comments/2/b/"/></entry>
+        </feed>"""
+        client = pain_points.RedditClient()
+        responses = [SimpleNamespace(status_code=403, headers={}), SimpleNamespace(status_code=200, headers={}, content=feed)]
+        with mock.patch.object(client.session, "get", side_effect=responses):
+            pts = pain_points.scrape_subreddit(client, "x", "week", 50)
+        self.assertEqual([p.title for p in pts], ["How do I mix sub bass?"])
+        self.assertEqual(pts[0].url, "https://www.reddit.com/r/x/comments/1/a/")
+        self.assertIn("muddy", pts[0].body)
 
 
 class WindowsEncodingTest(unittest.TestCase):
