@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Callable
 
+import netcheck
 from config import Config
 from scrapers import collect_trends
 from scrapers.cache import Cache
+from scrapers.shortform import fetch_top_comments
 
 from .archetypes import ARCHETYPES, classify_all
 from .generator import GeneratorError, generate
@@ -25,6 +28,8 @@ def run(
     no_llm: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
+    network = "offline" if (offline and no_llm) else netcheck.apply(cfg.network.get("ip_version", "auto"))
+    log.info("network: %s", network)
     ingest = collect_trends(cfg, offline=offline, progress=progress)
     videos = score_videos(
         ingest.videos,
@@ -34,6 +39,11 @@ def run(
     classify_all(videos)
     formats = top_formats(videos, int(cfg.generator["top_formats"]))
     sounds = trending_sounds(videos)
+    if not offline:
+        if progress:
+            progress("top comments for the final formats")
+        fetch_top_comments(formats, cfg.scan, deadline=time.monotonic() + 120)
+        classify_all(formats)  # comments sharpen the archetype guess
 
     llm_error = ""
     if progress:
@@ -72,6 +82,8 @@ def run(
         "model": gen.get("model", ""),
         "llm_error": llm_error,
         "sources": [asdict(s) for s in ingest.sources],
+        "network": network,
+        "scan_seconds": ingest.seconds,
         "used_fallback_data": any(s.status in ("cache", "sample") for s in ingest.sources),
         "videos_scanned": len(videos),
         "viral_count": sum(1 for v in videos if v.high_virality),
@@ -80,5 +92,8 @@ def run(
         "pain_points": [p.to_dict() for p in ingest.pain_points],
         "concepts": gen.get("concepts", []),
     }
-    Cache(cfg.cache_dir).save_report(report)
+    try:
+        Cache(cfg.cache_dir).save_report(report)
+    except OSError as e:  # never lose the report because the cache folder is unwritable
+        log.warning("couldn't save report to cache: %s", e)
     return report

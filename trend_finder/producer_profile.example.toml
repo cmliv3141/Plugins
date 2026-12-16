@@ -71,6 +71,20 @@ viral_share_rate = 0.01
 # (a backslash inside "double quotes" is an escape character in TOML)
 cookies_file = ""
 
+# Speed. A full scan should take a few minutes, not hours.
+platform_concurrency = 2   # hashtags fetched at once per platform
+video_workers = 4          # per-video metadata requests at once, per hashtag
+max_scan_minutes = 10      # sources not started by then use cached data
+breaker_after = 2          # after this many network/rate-limit failures, a platform uses cache for the rest of the run
+socket_timeout = 10        # seconds before a stalled connection is given up
+video_cache_hours = 12     # reuse a video's stats if fetched this recently (0 = always refetch)
+
+[network]
+# "auto": detect networks where IPv6 resolves but doesn't connect (a common cause of
+# every request hanging until it times out) and switch to IPv4. "4": always IPv4.
+# "any": leave it to the system.
+ip_version = "auto"
+
 [pain_points]
 subreddits = ["edmproduction", "dubstep", "WeAreTheMusicMakers", "ableton", "FL_Studio", "synthesizers"]
 # "day", "week" or "month"

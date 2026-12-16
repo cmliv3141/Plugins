@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from typing import Any
 
@@ -83,8 +84,13 @@ class RedditClient:
         self.base = "https://www.reddit.com"
         self._client_id, self._client_secret = client_id, client_secret
         self._authed = False
+        self._auth_lock = threading.Lock()
 
     def _auth(self) -> None:
+        with self._auth_lock:
+            self._auth_locked()
+
+    def _auth_locked(self) -> None:
         if self._authed or not (self._client_id and self._client_secret):
             return
         try:

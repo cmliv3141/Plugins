@@ -38,6 +38,7 @@ class Config:
     pain_points: dict[str, Any]
     generator: dict[str, Any]
     profile_path: Path
+    network: dict[str, Any] = field(default_factory=lambda: dict(_NET_DEFAULTS))
     cache_dir: Path = DEFAULT_CACHE_DIR
 
     # Credentials come from the environment only, never the profile file.
@@ -64,7 +65,15 @@ _SCAN_DEFAULTS = {
     "viral_engagement_ratio": 0.02,
     "viral_share_rate": 0.01,
     "cookies_file": "",
+    # Speed controls
+    "platform_concurrency": 2,   # hashtags fetched at once per platform
+    "video_workers": 4,          # per-video metadata requests at once, per hashtag
+    "max_scan_minutes": 10,      # sources not started by then use cache
+    "breaker_after": 2,          # platform failures before the rest of it uses cache
+    "socket_timeout": 10,
+    "video_cache_hours": 12,     # reuse per-video stats fetched within this window
 }
+_NET_DEFAULTS = {"ip_version": "auto"}
 _PAIN_DEFAULTS = {
     "subreddits": ["edmproduction", "dubstep", "WeAreTheMusicMakers"],
     "time_window": "week",
@@ -95,7 +104,10 @@ def find_profile(explicit: str | os.PathLike | None = None) -> Path:
 def load_config(profile: str | os.PathLike | None = None) -> Config:
     path = find_profile(profile)
     with open(path, "rb") as fh:
-        raw = tomllib.load(fh)
+        try:
+            raw = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as e:
+            raise ValueError(f"{path.name}: {e}. (Windows paths need 'single quotes' or forward slashes.)") from e
     tracks = [Track(**{k: v for k, v in t.items() if k in Track.__dataclass_fields__}) for t in raw.get("tracks", [])]
     cfg = Config(
         producer=raw.get("producer", {}),
@@ -104,6 +116,7 @@ def load_config(profile: str | os.PathLike | None = None) -> Config:
         pain_points={**_PAIN_DEFAULTS, **raw.get("pain_points", {})},
         generator={**_GEN_DEFAULTS, **raw.get("generator", {})},
         profile_path=path,
+        network={**_NET_DEFAULTS, **raw.get("network", {})},
     )
     if os.environ.get("TRENDHOOK_MODEL"):
         cfg.generator["model"] = os.environ["TRENDHOOK_MODEL"]

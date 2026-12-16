@@ -201,8 +201,14 @@ def generate(cfg: Config, formats: list[TrendVideo], pain_points: list[PainPoint
         raise GeneratorError("Anthropic rate limit hit (after retries). Try again in a minute.") from e
     except anthropic.APIStatusError as e:
         raise GeneratorError(f"Anthropic API error {e.status_code}: {e.message}") from e
+    except anthropic.APITimeoutError as e:
+        raise GeneratorError("The Anthropic API request timed out (after retries). Check your connection, "
+                             "or lower [generator].effort.") from e
     except anthropic.APIConnectionError as e:
-        raise GeneratorError("Couldn't reach the Anthropic API (network).") from e
+        cause = e.__cause__ or e.__context__
+        detail = f"{type(cause).__name__}: {cause}" if cause else str(e)
+        raise GeneratorError(f"Couldn't reach the Anthropic API ({detail[:200]}). If you're behind a proxy or "
+                             "firewall, allow api.anthropic.com. Run `python cli.py --check-network` to diagnose.") from e
     except TypeError as e:  # credentials not configured at all
         raise GeneratorError(f"Anthropic client not configured: {e}. Run `ant auth login` or set ANTHROPIC_API_KEY.") from e
 
