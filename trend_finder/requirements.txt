@@ -4,6 +4,6 @@ anthropic>=2.21
 streamlit>=1.50
 rich>=13.7
 truststore>=0.9      # trust the OS certificate store (company proxies that inspect HTTPS)
+pypac>=0.16; sys_platform == "win32"   # read proxy auto-config (PAC) scripts
 # Optional:
-#   pypac            # read Windows/macOS proxy auto-config (PAC) scripts
 #   pysocks socksio  # SOCKS5 proxies

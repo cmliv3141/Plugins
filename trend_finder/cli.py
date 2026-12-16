@@ -194,6 +194,9 @@ def check_network(cfg) -> int:
     certs = cfg.network.get("os_certificates", True) and proxy.use_os_certificates()
     console.print(f"[bold]Proxy:[/] {px.masked}  [dim]({px.source})[/]")
     console.print(f"[bold]Certificates:[/] {'operating system store' if certs else 'Python bundle (certifi)'}")
+    if sys.platform == "win32":
+        dn_url, dn_src = proxy.windows_dotnet_proxy()
+        console.print(f"[bold]Proxy PowerShell/browsers use:[/] {proxy.mask(dn_url) if dn_url else 'none (direct)'}  [dim]({dn_src})[/]")
     win = proxy.windows_proxy_settings()
     if win:
         shown = {k: (proxy.mask(str(v)) if isinstance(v, str) else v) for k, v in win.items()}

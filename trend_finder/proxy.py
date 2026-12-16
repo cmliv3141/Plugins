@@ -7,9 +7,10 @@ out. `resolve()` finds the proxy the same way a browser does:
 1. $TRENDHOOK_PROXY, or `[network].proxy` in the profile if it's a URL
    ("none" forces direct connections)
 2. HTTPS_PROXY / ALL_PROXY environment variables
-3. the system's fixed proxy (Windows "ProxyServer", macOS settings)
-4. a PAC script (Windows "AutoConfigURL" / WPAD), if the optional `pypac`
-   package is installed
+3. on Windows, the proxy .NET picks for the URL. That's exactly what PowerShell,
+   Edge and Chrome use, including PAC scripts and WPAD auto-detection
+4. the system's fixed proxy (Windows "ProxyServer", macOS settings)
+5. a PAC script (Windows "AutoConfigURL" / WPAD), via `pypac`
 
 `use_os_certificates()` makes HTTPS trust the operating system's certificate
 store (via `truststore`), so a company proxy that inspects HTTPS with its own
@@ -24,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass
@@ -86,6 +88,36 @@ def windows_proxy_settings() -> dict[str, Any]:
     return out
 
 
+_PS_GET_PROXY = (
+    "$u=[Uri]'{url}'; $p=[System.Net.WebRequest]::GetSystemWebProxy(); "
+    "if ($p.IsBypassed($u)) {{ 'DIRECT' }} else {{ $p.GetProxy($u).AbsoluteUri }}"
+)
+
+
+def windows_dotnet_proxy(url: str = PAC_PROBE_URL) -> tuple[str | None, str]:
+    """Ask Windows (via PowerShell/.NET) which proxy it would use for `url`.
+
+    This is the same lookup Invoke-RestMethod and the browsers do, so it covers
+    fixed proxies, PAC scripts and WPAD auto-detection."""
+    if sys.platform != "win32":
+        return None, ""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_GET_PROXY.format(url=url)],
+            capture_output=True, text=True, timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, f"Windows proxy lookup failed: {type(e).__name__}"
+    if not out or out == "DIRECT":
+        return None, "Windows says direct"
+    host = urlparse(url).hostname or ""
+    parsed = urlparse(out)
+    if parsed.hostname and parsed.hostname.lower() == host.lower():
+        return None, "Windows says direct"  # GetProxy returns the URL itself when there's no proxy
+    return normalise(f"{parsed.scheme}://{parsed.netloc}"), "Windows system proxy (same as PowerShell/browser)"
+
+
 def system_proxy() -> tuple[str | None, str]:
     """Proxy from env vars or the OS's fixed proxy setting."""
     for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
@@ -133,6 +165,11 @@ def resolve(configured: str | None = "auto") -> ProxySetting:
         return ProxySetting(normalise(value), origin)
 
     url, source = system_proxy()
+    if url and source.startswith("environment"):
+        return ProxySetting(url, source)
+    win_url, win_source = windows_dotnet_proxy()
+    if win_url:
+        return ProxySetting(win_url, win_source)
     if url:
         return ProxySetting(url, source)
     win = windows_proxy_settings()
