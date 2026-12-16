@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,23 +26,27 @@ class Cache:
     def _dir(self, kind: str, key: str) -> Path:
         return self.root / _slug(kind) / _slug(key)
 
-    def save(self, kind: str, key: str, items: list[dict[str, Any]]) -> Path:
+    def save(self, kind: str, key: str, items: list[dict[str, Any]], keep: int = KEEP_SNAPSHOTS) -> Path:
         d = self._dir(kind, key)
         d.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         path = d / f"{stamp}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"fetched_at": stamp, "items": items}, ensure_ascii=False, indent=1))
-        tmp.replace(path)
-        for old in sorted(d.glob("*.json"))[:-KEEP_SNAPSHOTS]:
-            old.unlink(missing_ok=True)
+        # unique temp name: several threads may save the same key at once
+        tmp = path.with_name(f"{stamp}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"fetched_at": stamp, "items": items}, ensure_ascii=False, indent=1), encoding="utf-8")
+        try:
+            tmp.replace(path)
+            for old in sorted(d.glob("*.json"))[:-keep]:
+                old.unlink(missing_ok=True)
+        except OSError:  # Windows: file briefly locked by a reader in another thread
+            tmp.unlink(missing_ok=True)
         return path
 
     def load_latest(self, kind: str, key: str) -> tuple[list[dict[str, Any]], str] | None:
         d = self._dir(kind, key)
         for path in sorted(d.glob("*.json"), reverse=True):
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding="utf-8"))
                 return data["items"], data.get("fetched_at", path.stem)
             except (OSError, ValueError, KeyError):
                 continue  # corrupt snapshot, try the previous one

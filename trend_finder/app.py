@@ -47,6 +47,8 @@ c1.metric("Videos scanned", report["videos_scanned"])
 c2.metric("High-virality", report["viral_count"])
 c3.metric("Concepts", len(report["concepts"]))
 c4.metric("Generator", report["model"])
+if report.get("scan_seconds") is not None:
+    st.caption(f"Scan took {report['scan_seconds']:.0f}s · network: {report.get('network', '?')}")
 
 bad = [s for s in report["sources"] if s["status"] != "live"]
 if bad:

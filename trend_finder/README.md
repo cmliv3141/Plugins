@@ -30,6 +30,22 @@ python cli.py                        # terminal report
 streamlit run app.py                 # web UI at http://localhost:8501
 ```
 
+**On Windows (PowerShell)** the same steps are:
+
+```powershell
+cd trend_finder
+py -m venv .venv; .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item producer_profile.example.toml producer_profile.toml
+$env:ANTHROPIC_API_KEY = "sk-ant-..."   # or: ant auth login
+python cli.py --offline --no-llm
+```
+
+TrendHook reads and writes all its files as UTF-8 and switches the terminal output to UTF-8,
+so emoji and symbols in captions work on Windows. In `producer_profile.toml`, write Windows
+paths in single quotes (`'C:\Users\you\cookies.txt'`) or with forward slashes, because a
+backslash inside double quotes is an escape character in TOML.
+
 Try it with no network and no API key first. It uses the bundled sample data and template concepts:
 
 ```bash
@@ -46,6 +62,7 @@ python cli.py --offline --no-llm
 | `--last` | Re-show the most recent saved report instantly |
 | `--json out.json` | Also save the report as JSON |
 | `--profile path.toml` | Use a different producer profile |
+| `--check-network` | Test IPv4/IPv6 reachability of each platform and Anthropic, then exit |
 | `-v` | Verbose logging (shows why a scrape failed) |
 
 ## API keys and credentials
@@ -110,13 +127,15 @@ drop_at = "0:48"
   falling back to a YouTube search). For each video it reads views, likes, comments,
   **shares** (TikTok only; the other platforms don't expose them), the **sound used**, the
   caption, and top comments (YouTube only, see below). Videos over 3 minutes or older than
-  `max_age_days` are dropped.
+  `max_age_days` are dropped. TikTok's hashtag listing already includes every stat, so it
+  costs one request per hashtag. YouTube videos need one extra request each, run in parallel
+  and reused across hashtags and for `video_cache_hours`.
 * `pain_points.py` pulls top posts from your subreddits (and Discord channels), keeps the
   questions and complaints ("how do I…", "…sounds empty", "help"), tags each with a topic
   (sub bass, tearout flow, OTT, mixing…) and ranks them by score plus comments.
 * **Top comments:** yt-dlp can cap YouTube comments, but on TikTok and Instagram it
   downloads every comment, which is slow and gets you rate-limited. So top comments are
-  only pulled for YouTube.
+  only pulled for YouTube, and only for the videos that make the final top 10.
 
 ### 2. Scoring (`engine/metrics.py`)
 
@@ -157,11 +176,34 @@ separately:
 The report shows which sources are on fallback data and why. If Claude fails (no credentials,
 rate limit, network), you get template concepts instead of a crash.
 
+## Speed
+
+A full scan should take a few minutes. The report header shows how long it took and the
+slowest sources. If runs are slow:
+
+1. Run `python cli.py --check-network`. If it shows IPv6 failing while IPv4 works, that's the
+   usual cause of hours-long runs: each request waits for IPv6 to time out before trying IPv4.
+   `[network] ip_version = "auto"` (the default) detects this and switches to IPv4; set it to
+   `"4"` to force it.
+2. Platforms that are down, blocking you or asking for a login are cut off after
+   `breaker_after` failures and use cached data for the rest of the run.
+3. `max_scan_minutes` (default 10) is a hard budget: anything not started by then uses cache.
+4. Lower `videos_per_hashtag`, drop hashtags or platforms you don't need (Instagram without
+   cookies usually fails), or raise `video_workers` / `platform_concurrency` carefully.
+   More parallel requests means a higher chance of being rate-limited.
+
 ## Daily automation
 
 ```bash
 # macOS / Linux crontab: 8:00 every morning, saves the report for `--last` / the web UI
 0 8 * * * cd /path/to/trend_finder && .venv/bin/python cli.py --json reports/$(date +\%F).json > /dev/null 2>&1
+```
+
+```powershell
+# Windows Task Scheduler: 8:00 every morning
+$dir = "C:\path\to\trend_finder"
+$action = New-ScheduledTaskAction -Execute "$dir\.venv\Scripts\python.exe" -Argument "cli.py" -WorkingDirectory $dir
+Register-ScheduledTask -TaskName "TrendHook" -Action $action -Trigger (New-ScheduledTaskTrigger -Daily -At 8am)
 ```
 
 ## Tests
@@ -175,7 +217,8 @@ The tests run fully offline. Scrapers and the Claude client are mocked.
 ## Notes and limits
 
 * Read the platforms' terms of service. TrendHook reads public metadata only and downloads no
-  media. Keep volumes low: the defaults make about 340 requests per full run (7 hashtags × 3 platforms × 16, plus Reddit).
+  media. Keep volumes low: the defaults make about 150 requests on a first run (mostly YouTube video pages) and fewer on
+  later runs, thanks to the per-video cache.
 * TikTok and Instagram change their sites often. When a scrape breaks, `pip install -U yt-dlp`
   usually fixes it. Until then, the cache keeps your reports going.
 * Instagram and YouTube don't publish share counts, so engagement ratio there is comments ÷ views.

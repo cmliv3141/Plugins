@@ -1,17 +1,21 @@
 """TikTok, Instagram Reels and YouTube Shorts ingestion through yt-dlp.
 
 yt-dlp is used in metadata-only mode (nothing is downloaded). For each hashtag we
-list the newest/top videos on the hashtag page, then pull full metadata for each
-one: views, likes, comments, shares (TikTok only), the sound used, the caption
-and optionally the top comments.
+list the videos on the hashtag page. TikTok's listing already carries full stats
+(views, comments, shares, sound), so those need no extra requests. YouTube's
+listing lacks comment counts and the sound, so those videos get one metadata
+request each, run in parallel. Top comments are fetched later, only for the few
+videos that make the final report (see fetch_top_comments).
 
 Only public metadata is read. Respect each platform's terms of service and keep
-the request volume low; the defaults sleep between requests for that reason.
+the request volume low.
 """
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
@@ -31,6 +35,8 @@ YOUTUBE_SEARCH_FALLBACK = "ytsearch{n}:#{tag} #shorts"
 
 # Short-form only: anything longer is not a Short/Reel/TikTok-style format.
 MAX_SHORT_SECONDS = 180
+# Listing entries with these fields are complete; no per-video request needed.
+_STAT_FIELDS = ("view_count", "comment_count")
 
 
 class _YdlLogger:
@@ -49,26 +55,32 @@ class _YdlLogger:
         log.debug(msg)
 
 
-def _ydl_opts(scan: dict[str, Any], *, flat: bool, with_comments: bool, platform: str) -> dict[str, Any]:
+def _ydl_opts(scan: dict[str, Any], *, flat: bool, with_comments: bool = False) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "logger": _YdlLogger(),
         "no_warnings": True,
         "skip_download": True,
         "ignoreerrors": False,
-        "socket_timeout": 20,
-        "retries": 2,
-        "extractor_retries": 1,
-        "sleep_interval_requests": 1.0,
+        "ignore_no_formats_error": True,   # we only want metadata
+        "check_formats": False,
+        "socket_timeout": int(scan.get("socket_timeout", 10)),
+        "retries": 1,
+        "extractor_retries": 0,
+        "extractor_args": {
+            # Skip downloading and solving YouTube's player JavaScript. It's only
+            # needed for video formats, and it's the slowest part of each request.
+            "youtube": {"player_skip": ["js"]},
+        },
     }
     if flat:
         opts["extract_flat"] = "in_playlist"
         opts["playlistend"] = int(scan.get("videos_per_hashtag", 15))
     if with_comments:
         opts["getcomments"] = True
-        opts["extractor_args"] = {
-            "youtube": {"max_comments": [str(scan.get("max_comments", 5)), "all", "0", "0"], "comment_sort": ["top"]}
-        }
+        opts["extractor_args"]["youtube"].update(
+            {"max_comments": [str(scan.get("max_comments", 5)), "all", "0", "0"], "comment_sort": ["top"]}
+        )
     if scan.get("cookies_file"):
         opts["cookiefile"] = scan["cookies_file"]
     return opts
@@ -93,7 +105,7 @@ def _extract(url: str, opts: dict[str, Any]) -> dict[str, Any]:
 
 
 def _entry_url(entry: dict[str, Any], platform: str) -> str | None:
-    url = entry.get("url") or entry.get("webpage_url")
+    url = entry.get("webpage_url") or entry.get("url")
     if url and url.startswith("http"):
         return url
     vid = entry.get("id")
@@ -127,7 +139,7 @@ def to_trend_video(info: dict[str, Any], platform: str, hashtag: str, n_comments
     return TrendVideo(
         platform=platform,
         video_id=str(info.get("id", "")),
-        url=info.get("webpage_url") or info.get("original_url") or "",
+        url=info.get("webpage_url") or info.get("original_url") or _entry_url(info, platform) or "",
         caption=caption.strip(),
         hashtag=hashtag,
         uploader=info.get("uploader") or info.get("channel") or "",
@@ -153,60 +165,151 @@ def _too_old(upload_date: str, max_age_days: int) -> bool:
     return d < datetime.now(timezone.utc) - timedelta(days=max_age_days)
 
 
-def list_hashtag(platform: str, tag: str, scan: dict[str, Any]) -> list[str]:
-    """Return video URLs on a hashtag page."""
+def _is_complete(entry: dict[str, Any]) -> bool:
+    return entry.get("_type", "video") != "url" and all(entry.get(f) is not None for f in _STAT_FIELDS)
+
+
+def list_hashtag(platform: str, tag: str, scan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the entries on a hashtag page (complete dicts or url stubs)."""
     url = PLATFORM_URLS[platform](tag)
+    opts = _ydl_opts(scan, flat=True)
     try:
-        info = _extract(url, _ydl_opts(scan, flat=True, with_comments=False, platform=platform))
+        info = _extract(url, opts)
     except RateLimited:
         raise
     except ScrapeError:
         if platform != "youtube":
             raise
         n = int(scan.get("videos_per_hashtag", 15))
-        info = _extract(YOUTUBE_SEARCH_FALLBACK.format(n=n, tag=tag),
-                        _ydl_opts(scan, flat=True, with_comments=False, platform=platform))
+        info = _extract(YOUTUBE_SEARCH_FALLBACK.format(n=n, tag=tag), opts)
     entries: Iterable[dict[str, Any]] = info.get("entries") or []
-    urls = [u for u in (_entry_url(e, platform) for e in entries if e) if u]
-    return urls[: int(scan.get("videos_per_hashtag", 15))]
+    out = []
+    for e in entries:  # entries can be a lazy generator; playlistend already caps it
+        if e:
+            out.append(e)
+        if len(out) >= int(scan.get("videos_per_hashtag", 15)):
+            break
+    return out
 
 
-def scrape_hashtag(platform: str, tag: str, scan: dict[str, Any]) -> list[TrendVideo]:
+class VideoCache:
+    """Per-video metadata reused across hashtags and across runs (stats don't need
+    refreshing more than a few times a day). Thread-safe."""
+
+    def __init__(self, cache=None, max_age_hours: float = 12):
+        self._mem: dict[tuple[str, str], dict[str, Any]] = {}
+        self._lock = threading.Lock()
+        self._disk = cache
+        self._max_age = max_age_hours
+
+    def get(self, platform: str, vid: str) -> dict[str, Any] | None:
+        with self._lock:
+            if (platform, vid) in self._mem:
+                return self._mem[(platform, vid)]
+        if self._disk and self._max_age > 0:
+            hit = self._disk.load_latest("video", f"{platform}_{vid}")
+            if hit and hit[0]:
+                fetched = datetime.strptime(hit[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - fetched < timedelta(hours=self._max_age):
+                    with self._lock:
+                        self._mem[(platform, vid)] = hit[0][0]
+                    return hit[0][0]
+        return None
+
+    def put(self, platform: str, vid: str, info: dict[str, Any]) -> None:
+        with self._lock:
+            self._mem[(platform, vid)] = info
+        if self._disk and self._max_age > 0:
+            self._disk.save("video", f"{platform}_{vid}", [info], keep=1)
+
+
+_META_KEYS = ("id", "webpage_url", "description", "title", "uploader", "channel", "upload_date", "duration",
+              "view_count", "like_count", "comment_count", "repost_count", "track", "artist", "artists")
+
+
+def scrape_hashtag(platform: str, tag: str, scan: dict[str, Any], videos: VideoCache | None = None) -> list[TrendVideo]:
     """Scrape one hashtag on one platform. Raises RateLimited / ScrapeError when the
     hashtag page itself can't be read; individual broken videos are skipped."""
     if platform not in PLATFORM_URLS:
         raise ScrapeError(f"Unknown platform {platform!r}")
-    urls = list_hashtag(platform, tag, scan)
-    if not urls:
+    videos = videos or VideoCache()
+    entries = list_hashtag(platform, tag, scan)
+    if not entries:
         raise ScrapeError(f"{platform} #{tag}: hashtag page returned no videos (login wall or layout change?)")
 
-    # TikTok/Instagram comment extraction has no page cap in yt-dlp, so only
-    # YouTube gets comments through yt-dlp. See README "Top comments".
-    with_comments = bool(scan.get("fetch_comments")) and platform == "youtube"
-    n_comments = int(scan.get("max_comments", 5))
-    opts = _ydl_opts(scan, flat=False, with_comments=with_comments, platform=platform)
+    infos: list[dict[str, Any]] = []
+    todo: list[tuple[str, str]] = []           # (video id, url) needing a metadata request
+    for e in entries:
+        vid = str(e.get("id") or "")
+        cached = videos.get(platform, vid) if vid else None
+        if cached:
+            infos.append(cached)
+        elif _is_complete(e):
+            info = {k: e.get(k) for k in _META_KEYS}
+            videos.put(platform, vid, info)
+            infos.append(info)
+        else:
+            url = _entry_url(e, platform)
+            if url:
+                todo.append((vid, url))
 
-    videos: list[TrendVideo] = []
-    consecutive_limits = 0
-    for u in urls:
-        try:
-            info = _extract(u, opts)
-            consecutive_limits = 0
-        except RateLimited:
-            consecutive_limits += 1
-            if consecutive_limits >= 2 or not videos:
-                raise  # the platform is throttling us; let the caller fall back to cache
-            time.sleep(5)
-            continue
-        except ScrapeError as e:
-            log.debug("skip %s: %s", u, e)
-            continue
+    if todo:
+        opts = _ydl_opts(scan, flat=False)
+        limited = threading.Event()
+
+        def fetch(item: tuple[str, str]) -> dict[str, Any] | None:
+            vid, url = item
+            if limited.is_set():
+                return None
+            try:
+                info = _extract(url, opts)
+            except RateLimited:
+                limited.set()
+                return None
+            except ScrapeError as e:
+                log.debug("skip %s: %s", url, e)
+                return None
+            info = {k: info.get(k) for k in _META_KEYS}
+            videos.put(platform, str(info.get("id") or vid), info)
+            return info
+
+        with ThreadPoolExecutor(max_workers=max(1, int(scan.get("video_workers", 4)))) as pool:
+            infos += [i for i in pool.map(fetch, todo) if i]
+        if limited.is_set() and not infos:
+            raise RateLimited(f"{platform} #{tag}: rate limited while reading videos")
+
+    out: list[TrendVideo] = []
+    for info in infos:
         if info.get("duration") and info["duration"] > MAX_SHORT_SECONDS:
             continue
-        v = to_trend_video(info, platform, tag, n_comments)
-        if _too_old(v.upload_date, int(scan.get("max_age_days", 0))):
-            continue
-        videos.append(v)
-    if not videos:
-        raise ScrapeError(f"{platform} #{tag}: every video failed to load")
-    return videos
+        v = to_trend_video(info, platform, tag, 0)
+        if not _too_old(v.upload_date, int(scan.get("max_age_days", 0))):
+            out.append(v)
+    if not out:
+        raise ScrapeError(f"{platform} #{tag}: no usable videos (all failed, too old or too long)")
+    return out
+
+
+def fetch_top_comments(videos: list[TrendVideo], scan: dict[str, Any], deadline: float | None = None) -> None:
+    """Fill top_comments for the report's final videos, in parallel and in place.
+
+    Only YouTube: yt-dlp can cap comments there, but on TikTok and Instagram it
+    downloads every comment on the video."""
+    if not scan.get("fetch_comments"):
+        return
+    todo = [v for v in videos if v.platform == "youtube" and not v.top_comments and v.url]
+    if not todo:
+        return
+    opts = _ydl_opts(scan, flat=False, with_comments=True)
+    n = int(scan.get("max_comments", 5))
+
+    def fetch(v: TrendVideo) -> None:
+        if deadline and time.monotonic() > deadline:
+            return
+        try:
+            v.top_comments = _top_comments(_extract(v.url, opts), n)
+        except ScrapeError as e:
+            log.debug("comments %s: %s", v.url, e)
+
+    with ThreadPoolExecutor(max_workers=max(1, int(scan.get("video_workers", 4)))) as pool:
+        list(pool.map(fetch, todo))

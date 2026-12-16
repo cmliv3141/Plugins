@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +21,7 @@ from engine.metrics import engagement_ratio, score_videos, top_formats, trending
 from models import TrendVideo  # noqa: E402
 from scrapers import collect_trends  # noqa: E402
 from scrapers.cache import Cache  # noqa: E402
-from scrapers.errors import RateLimited, looks_rate_limited  # noqa: E402
+from scrapers.errors import RateLimited, ScrapeError, looks_rate_limited  # noqa: E402
 from scrapers.pain_points import is_pain_point, tag_topic  # noqa: E402
 from scrapers.shortform import to_trend_video  # noqa: E402
 
@@ -161,6 +164,126 @@ class GeneratorTest(unittest.TestCase):
             self.assertEqual(report["model"], "offline templates")
             self.assertEqual(len(report["concepts"]), cfg.generator["concepts_per_day"])
             self.assertTrue(all(c["total_seconds"] <= 30 for c in report["concepts"]))
+
+
+class SpeedTest(unittest.TestCase):
+    def _scan(self, **kw):
+        cfg = load_config()
+        return {**cfg.scan, **kw}
+
+    def test_tiktok_listing_needs_no_per_video_requests(self):
+        from scrapers import shortform
+        listing = {"entries": [{"id": str(i), "view_count": 5000, "comment_count": 50, "repost_count": 30,
+                                "description": "wub", "track": "Wub", "upload_date": "", "webpage_url": f"https://t/{i}"}
+                               for i in range(15)]}
+        with mock.patch.object(shortform, "_extract", return_value=listing) as ex:
+            vids = shortform.scrape_hashtag("tiktok", "dubstep", self._scan())
+        self.assertEqual(ex.call_count, 1)  # just the hashtag page
+        self.assertEqual(len(vids), 15)
+        self.assertEqual(vids[0].shares, 30)
+
+    def test_youtube_stubs_fetched_once_across_hashtags(self):
+        from scrapers import shortform
+        stubs = {"entries": [{"_type": "url", "id": f"y{i}", "url": f"https://www.youtube.com/shorts/y{i}"} for i in range(6)]}
+
+        def fake(url, opts):
+            if "hashtag" in url:
+                return stubs
+            vid = url.rsplit("/", 1)[1]
+            return {"id": vid, "view_count": 9000, "comment_count": 90, "duration": 30, "webpage_url": url}
+
+        cache = shortform.VideoCache()
+        with mock.patch.object(shortform, "_extract", side_effect=fake) as ex:
+            a = shortform.scrape_hashtag("youtube", "dubstep", self._scan(), cache)
+            b = shortform.scrape_hashtag("youtube", "riddim", self._scan(), cache)
+        self.assertEqual((len(a), len(b)), (6, 6))
+        self.assertEqual(ex.call_count, 2 + 6)  # two hashtag pages, each video only once
+
+    def _cfg(self, tmp, **scan):
+        cfg = _cfg(tmp)
+        cfg.scan.update(platforms=["tiktok", "instagram", "youtube"],
+                        hashtags=["dubstep", "riddim", "tearout", "djlife", "sounddesign", "edmproducer", "musicproducer"],
+                        **scan)
+        cfg.pain_points.update(subreddits=[])
+        return cfg
+
+    def test_sources_run_in_parallel(self):
+        def slow(platform, tag, scan, cache):
+            time.sleep(0.3)
+            return [TrendVideo(platform, f"{platform}-{tag}", "")]
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp)
+            t0 = time.monotonic()
+            with mock.patch("scrapers.scrape_hashtag", side_effect=slow):
+                r = collect_trends(cfg)
+            took = time.monotonic() - t0
+        self.assertEqual(len(r.videos), 21)
+        self.assertLess(took, 21 * 0.3 / 3)  # 6.3 s sequential; runs 6 at a time
+
+    def test_breaker_stops_hammering_a_dead_platform(self):
+        calls = []
+
+        def fail(platform, tag, scan, cache):
+            calls.append(platform)
+            if platform == "instagram":
+                raise ScrapeError("Unable to download webpage: timed out")
+            return [TrendVideo(platform, f"{platform}-{tag}", "")]
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp, platform_concurrency=1)
+            with mock.patch("scrapers.scrape_hashtag", side_effect=fail):
+                r = collect_trends(cfg)
+        self.assertEqual(calls.count("instagram"), 2)
+        self.assertEqual(calls.count("tiktok"), 7)
+        skipped = [s for s in r.sources if s.error.startswith("skipped, instagram is failing")]
+        self.assertEqual(len(skipped), 5)
+
+    def test_time_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._cfg(tmp, max_scan_minutes=0)
+            with mock.patch("scrapers.scrape_hashtag") as live:
+                r = collect_trends(cfg)
+        live.assert_not_called()
+        self.assertTrue(all("time budget" in s.error for s in r.sources))
+
+    def test_force_ipv4(self):
+        import socket
+        import netcheck
+        real = socket.getaddrinfo
+        seen = []
+        with mock.patch.object(netcheck, "_real_getaddrinfo", side_effect=lambda *a: seen.append(a[2]) or []):
+            try:
+                netcheck._forced = False
+                netcheck.force_ipv4()
+                socket.getaddrinfo("example.com", 443)
+            finally:
+                socket.getaddrinfo = real
+                netcheck._forced = False
+        self.assertEqual(seen, [socket.AF_INET])
+
+    def test_auto_switches_when_ipv6_broken(self):
+        import netcheck
+        with mock.patch.object(netcheck, "proxy_in_use", return_value=False), \
+             mock.patch.object(netcheck, "probe", return_value=[netcheck.ProbeResult("h", "ok", "fail: TimeoutError")]), \
+             mock.patch.object(netcheck, "force_ipv4") as force:
+            msg = netcheck.apply("auto")
+        force.assert_called_once()
+        self.assertIn("IPv4", msg)
+
+
+class WindowsEncodingTest(unittest.TestCase):
+    """Windows defaults to cp1252 for files and redirected output. Run the CLI with
+    every implicit-encoding file call turned into an error and a cp1252 stdout."""
+
+    def test_cli_has_no_locale_dependent_io(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "TRENDHOOK_CACHE_DIR": tmp, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+            base = [sys.executable, "-X", "warn_default_encoding", "-W", "error::EncodingWarning", "cli.py"]
+            for args in (["--offline", "--no-llm", "--json", str(Path(tmp) / "r.json")], ["--last"]):
+                r = subprocess.run(base + args, cwd=root, env=env, capture_output=True)
+                self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-2000:])
+            report = json.loads((Path(tmp) / "r.json").read_text(encoding="utf-8"))
+            self.assertTrue(report["concepts"])
 
 
 if __name__ == "__main__":
