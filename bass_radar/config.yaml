@@ -61,7 +61,7 @@ sources:
     # and its tracks tallied to compute DJ support.
     recent_tracklist_urls:
       - https://www.1001tracklists.com/genre/dubstep/index.html
-      - https://www.1001tracklists.com/genre/drum-bass/index.html
+      - https://www.1001tracklists.com/genre/drum-n-bass/index.html
     max_tracklists: 20
     # Chart pages (all-genre). Tracks found here get matched to the others.
     trending_urls:

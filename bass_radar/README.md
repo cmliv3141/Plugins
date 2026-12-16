@@ -233,7 +233,18 @@ for the rest of the run, so one dead site doesn't stall the whole run.
 - **SoundCloud** has no official open API for new apps; BassRadar uses the
   same public web API the site uses, with an auto-discovered `client_id`.
   This is the technique yt-dlp uses and can break if SoundCloud changes it.
-- **Reddit** limits anonymous `.json` requests heavily; set OAuth credentials for weekly runs.
+- **Reddit** blocks anonymous `.json` requests from many networks (HTTP 403,
+  common on work networks). Create a free "script" app at
+  <https://www.reddit.com/prefs/apps> (any name, redirect URI
+  `http://localhost:8080`), then set `BASSRADAR_REDDIT_CLIENT_ID` (the string
+  under the app name) and `BASSRADAR_REDDIT_CLIENT_SECRET`. On Windows:
+  `setx BASSRADAR_REDDIT_CLIENT_ID "..."` and `setx BASSRADAR_REDDIT_CLIENT_SECRET "..."`,
+  then open a new PowerShell window.
+- **Beatport** can answer scripted requests with HTTP 403 from its bot
+  protection; the log says whether it was the site (e.g. Cloudflare) or your
+  network's proxy. BassRadar does not try to get around it, so on such
+  networks the chart and BPM/key data are missing and Fastest Movers can't be
+  computed. Bandcamp still supplies chart positions.
 - **Bandcamp**'s discover endpoint is undocumented and may change; failures fall back to cache.
 - Selectors were checked against the live Beatport Top 100 and the
   1001Tracklists genre/trending pages in December 2026. Sites change markup;

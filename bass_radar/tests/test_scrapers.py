@@ -210,3 +210,32 @@ async def test_client_sends_through_resolved_proxy(cfg, monkeypatch):
     monkeypatch.setattr(core.http, "resolve_proxy", lambda c: ("http://corp-proxy:8080", "test"))
     async with PoliteClient(cfg["http"]) as client:
         assert client.proxy == "http://corp-proxy:8080" and client.ip_mode == "any"
+
+
+async def test_403_names_cloudflare_and_keeps_caller_user_agent(cfg):
+    seen = {}
+
+    def handler(request):
+        seen["ua"] = request.headers["User-Agent"]
+        return httpx.Response(403, headers={"Server": "cloudflare", "CF-RAY": "abc"}, text="blocked")
+
+    http_cfg = dict(cfg["http"], min_interval_seconds={"default": 0})
+    async with PoliteClient(http_cfg) as client:
+        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(FetchError, match="Cloudflare") as info:
+            await client.get_text("https://site.test/x", headers={"User-Agent": "bassradar-test"})
+    assert info.value.status == 403 and seen["ua"] == "bassradar-test"
+
+
+async def test_reddit_stops_after_anonymous_403(cfg):
+    calls = []
+
+    class FakeClient:
+        async def get_json(self, url, headers=None):
+            calls.append((url, headers["User-Agent"]))
+            raise FetchError(f"GET {url} -> HTTP 403", status=403)
+
+    cfg["sources"]["reddit"].update(client_id=None, client_secret=None)
+    sigs = await RedditScraper(FakeClient(), cfg).scrape()
+    assert sigs == [] and len(calls) == 1
+    assert calls[0][1].startswith("python:bassradar")
