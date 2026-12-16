@@ -20,10 +20,18 @@ from engine.archetypes import classify  # noqa: E402
 from engine.metrics import engagement_ratio, score_videos, top_formats, trending_sounds  # noqa: E402
 from models import TrendVideo  # noqa: E402
 from scrapers import collect_trends  # noqa: E402
+from scrapers import preflight as real_preflight  # noqa: E402
 from scrapers.cache import Cache  # noqa: E402
 from scrapers.errors import RateLimited, ScrapeError, looks_rate_limited  # noqa: E402
 from scrapers.pain_points import is_pain_point, tag_topic  # noqa: E402
 from scrapers.shortform import to_trend_video  # noqa: E402
+
+
+def setUpModule():
+    # No real network in unit tests: every platform "answers" the reachability check.
+    patcher = mock.patch("scrapers.preflight", return_value="")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def _cfg(tmp: str):
@@ -318,6 +326,64 @@ class ProxyTest(unittest.TestCase):
         px = proxy.ProxySetting(None, "none", forced_direct=True)
         self.assertEqual(shortform._ydl_opts({**load_config().scan, "_proxy": px}, flat=True)["proxy"], "")
         self.assertFalse(RedditClient(proxy=px).session.trust_env)
+
+
+class CheckNetworkTest(unittest.TestCase):
+    def test_any_http_reply_counts_as_reachable(self):
+        import cli
+        import proxy
+        import requests
+        px = proxy.ProxySetting(None, "test")
+        for code in (200, 301, 401, 404):
+            with mock.patch.object(requests.Session, "get", return_value=SimpleNamespace(status_code=code)):
+                self.assertIn("reachable", cli._https_status("https://api.anthropic.com/", px))
+        with mock.patch.object(requests.Session, "get", return_value=SimpleNamespace(status_code=403)):
+            self.assertIn("403", cli._https_status("https://www.instagram.com/", px))
+
+    def test_anthropic_credentials_and_model(self):
+        import anthropic
+        import cli
+        client = mock.MagicMock()
+        with mock.patch("engine.generator._client", return_value=(anthropic, client)):
+            self.assertIn("credentials work", cli._anthropic_auth(None, "claude-opus-5-5"))
+        client.models.retrieve.assert_called_once_with("claude-opus-5-5")
+
+
+class PreflightTest(unittest.TestCase):
+    def test_unreachable_platform_goes_straight_to_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _cfg(tmp)
+            cfg.scan.update(platforms=["tiktok", "youtube"], hashtags=["dubstep", "riddim"])
+            cfg.pain_points.update(subreddits=[])
+            reasons = {"tiktok": "can't reach https://www.tiktok.com/ (ConnectTimeout)", "youtube": ""}
+            with mock.patch("scrapers.preflight", side_effect=lambda g, px: reasons[g]), \
+                 mock.patch("scrapers.scrape_hashtag", side_effect=lambda p, t, s, c: [TrendVideo(p, t, "")]) as live:
+                r = collect_trends(cfg)
+            self.assertEqual(sorted(c.args[0] for c in live.call_args_list), ["youtube", "youtube"])
+            tiktok = [s for s in r.sources if s.source.startswith("tiktok")]
+            self.assertTrue(all("ConnectTimeout" in s.error and s.seconds == 0 for s in tiktok))
+
+    def test_preflight_reasons(self):
+        import requests
+        scrapers = SimpleNamespace(preflight=real_preflight)
+        with mock.patch.object(requests.Session, "head", return_value=SimpleNamespace(status_code=404)):
+            self.assertEqual(scrapers.preflight("youtube", None), "")
+        with mock.patch.object(requests.Session, "head", side_effect=requests.exceptions.ConnectTimeout()):
+            self.assertIn("ConnectTimeout", scrapers.preflight("youtube", None))
+        with mock.patch.object(requests.Session, "head", side_effect=requests.exceptions.ProxyError("407 Proxy Authentication Required")):
+            self.assertIn("407", scrapers.preflight("tiktok", None))
+
+    def test_windows_dotnet_proxy(self):
+        import proxy
+        def run(out):
+            return mock.patch.object(proxy.subprocess, "run", return_value=SimpleNamespace(stdout=out))
+        with mock.patch.object(proxy.sys, "platform", "win32"):
+            with run("http://proxy.corp.local:8080/\n"):
+                self.assertEqual(proxy.windows_dotnet_proxy()[0], "http://proxy.corp.local:8080")
+            with run("https://www.tiktok.com/\n"):
+                self.assertIsNone(proxy.windows_dotnet_proxy()[0])
+            with run("DIRECT"):
+                self.assertIsNone(proxy.windows_dotnet_proxy()[0])
 
 
 class WindowsEncodingTest(unittest.TestCase):

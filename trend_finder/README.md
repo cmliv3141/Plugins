@@ -190,8 +190,18 @@ proxy = "auto"      # default: use the same proxy as your browser
 # proxy = "none"    # always connect directly
 ```
 
-`auto` looks for the `HTTPS_PROXY` environment variable, then the Windows or macOS proxy
-setting, then a proxy auto-config (PAC) script (`pip install pypac` for that one).
+`auto` looks for the `HTTPS_PROXY` environment variable, then (on Windows) asks Windows which
+proxy it uses, the same lookup PowerShell, Edge and Chrome do, including auto-config scripts.
+After that it checks the macOS proxy setting and PAC scripts (via `pypac`).
+
+**If PowerShell or your browser can reach a site but TrendHook can't,** your network sends
+traffic through a proxy that Python isn't using. Run `python cli.py --check-network`. The line
+"Proxy PowerShell/browsers use" shows what Windows uses. If it says direct but nothing connects,
+your proxy is one you set up yourself (a VPN app, a proxy service), so give TrendHook its
+address with `TRENDHOOK_PROXY` as shown below.
+
+Before scraping, TrendHook makes one quick request per platform. A platform it can't reach
+uses cached data straight away instead of timing out request by request.
 
 If the proxy needs a **username and password**, keep them out of the profile and set an
 environment variable instead. It overrides the profile setting:

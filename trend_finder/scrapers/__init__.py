@@ -87,6 +87,11 @@ class _Breaker:
         with self._lock:
             return self._reason.get(group, "") if self._fails.get(group, 0) >= self.threshold else ""
 
+    def trip(self, group: str, reason: str) -> None:
+        with self._lock:
+            self._fails[group] = self.threshold
+            self._reason[group] = reason[:160]
+
     def record(self, group: str, ok: bool, err: str = "") -> None:
         with self._lock:
             if ok:
@@ -94,6 +99,41 @@ class _Breaker:
             elif any(m in err.lower() for m in _PLATFORM_DOWN):
                 self._fails[group] = self._fails.get(group, 0) + 1
                 self._reason[group] = err[:120]
+
+
+PREFLIGHT_URLS = {
+    "tiktok": "https://www.tiktok.com/",
+    "instagram": "https://www.instagram.com/",
+    "youtube": "https://www.youtube.com/",
+    "reddit": "https://www.reddit.com/",
+    "discord": "https://discord.com/api/v10/gateway",
+}
+
+
+def preflight(group: str, px, timeout: float = 8.0) -> str:
+    """One quick HTTPS request per platform before scraping. Returns "" if the
+    platform answered at all (any HTTP status), else a short reason. A platform
+    that can't be reached fails here in seconds instead of after many timeouts."""
+    import requests
+
+    url = PREFLIGHT_URLS.get(group)
+    if not url:
+        return ""
+    session = requests.Session()
+    if px is not None and px.url:
+        session.proxies.update(px.requests_proxies())
+    elif px is not None and px.forced_direct:
+        session.trust_env = False
+    try:
+        session.head(url, timeout=(timeout, timeout), allow_redirects=False,
+                     headers={"User-Agent": "Mozilla/5.0 TrendHook"})
+        return ""
+    except requests.exceptions.ProxyError as e:
+        return f"can't reach {url} through the proxy ({'407 login required' if '407' in str(e) else type(e.__cause__ or e).__name__})"
+    except requests.exceptions.SSLError:
+        return f"certificate error reaching {url}"
+    except requests.exceptions.RequestException as e:
+        return f"can't reach {url} ({type(e).__name__}); your network may need a proxy, see `python cli.py --check-network`"
 
 
 def _run_job(job: _Job, cache: Cache, breaker: _Breaker, deadline: float,
@@ -177,6 +217,15 @@ def collect_trends(cfg: Config, *, offline: bool = False, progress: Callable[[st
     workers = max(1, per_platform * len(sems))
 
     results: list[tuple[SourceStatus, list[dict]] | None] = [None] * len(jobs)
+    live_groups = sorted({j.group for j in jobs if j.live is not None})
+    if live_groups and scan.get("preflight", True):
+        if progress:
+            progress("checking which platforms are reachable")
+        with ThreadPoolExecutor(max_workers=len(live_groups)) as pool:
+            for group, reason in zip(live_groups, pool.map(lambda g: preflight(g, scan.get("_proxy")), live_groups)):
+                if reason:
+                    log.warning("%s unreachable: %s", group, reason)
+                    breaker.trip(group, reason)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         # Submit round-robin across platforms so no thread sits blocked behind
         # one platform's concurrency limit while another platform has work.

@@ -150,8 +150,40 @@ def _https_status(url: str, px) -> str:
         return "[red]timed out[/]"
     except requests.exceptions.RequestException as e:
         return f"[red]{type(e).__name__}[/]"
-    color = "green" if r.status_code < 400 else "yellow"
-    return f"[{color}]HTTP {r.status_code}[/]"
+    # Any HTTP reply means the connection (and proxy) works. The home pages we probe
+    # can answer 404 or 401 (api.anthropic.com/ has no page), which is fine.
+    if r.status_code in (403, 429):
+        return f"[yellow]reachable, but the site answered {r.status_code} (blocking or rate-limiting)[/]"
+    return f"[green]reachable[/] [dim](HTTP {r.status_code})[/]"
+
+
+def _anthropic_auth(px, model: str) -> str:
+    """List models with the user's real credentials, through the same client the generator uses."""
+    try:
+        from engine.generator import GeneratorError, _client
+        anthropic, client = _client(px)
+    except Exception as e:  # GeneratorError or anything odd
+        return f"[red]{e}[/]"
+    try:
+        client.models.retrieve(model)
+        return f"[green]credentials work, {model} is available[/]"
+    except anthropic.NotFoundError:
+        return (f"[yellow]credentials work, but {model} isn't available to this account[/]. "
+                "Change [generator].model in your profile.")
+    except anthropic.AuthenticationError:
+        return "[red]rejected the credentials[/] (run `ant auth login` or check ANTHROPIC_API_KEY)"
+    except anthropic.APIConnectionError as e:
+        cause = e.__cause__ or e
+        return f"[red]couldn't connect[/] ({type(cause).__name__}: {str(cause)[:120]})"
+    except anthropic.APIStatusError as e:
+        return f"[yellow]HTTP {e.status_code}[/] {e.message[:120]}"
+    except TypeError as e:
+        if "authentication" in str(e).lower():
+            return ("[red]no credentials found[/] in this window. Set ANTHROPIC_API_KEY "
+                    "(e.g. setx ANTHROPIC_API_KEY \"sk-ant-...\", then open a new window) or run `ant auth login`.")
+        return f"[red]TypeError: {str(e)[:150]}[/]"
+    except Exception as e:
+        return f"[red]{type(e).__name__}: {str(e)[:150]}[/]"
 
 
 def check_network(cfg) -> int:
@@ -162,6 +194,9 @@ def check_network(cfg) -> int:
     certs = cfg.network.get("os_certificates", True) and proxy.use_os_certificates()
     console.print(f"[bold]Proxy:[/] {px.masked}  [dim]({px.source})[/]")
     console.print(f"[bold]Certificates:[/] {'operating system store' if certs else 'Python bundle (certifi)'}")
+    if sys.platform == "win32":
+        dn_url, dn_src = proxy.windows_dotnet_proxy()
+        console.print(f"[bold]Proxy PowerShell/browsers use:[/] {proxy.mask(dn_url) if dn_url else 'none (direct)'}  [dim]({dn_src})[/]")
     win = proxy.windows_proxy_settings()
     if win:
         shown = {k: (proxy.mask(str(v)) if isinstance(v, str) else v) for k, v in win.items()}
@@ -184,6 +219,7 @@ def check_network(cfg) -> int:
             row += [f"[{color(r.ipv4)}]{r.ipv4}[/]", f"[{color(r.ipv6)}]{r.ipv6}[/]"]
         t.add_row(*row)
     console.print(t)
+    console.print(f"[bold]Anthropic API:[/] {_anthropic_auth(px, cfg.generator["model"])}")
 
     if px.url and any("407" in v for v in https.values()):
         console.print("[yellow]The proxy wants a login.[/] Put it in the URL: "
