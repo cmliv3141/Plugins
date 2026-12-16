@@ -24,7 +24,8 @@ DEFAULTS: dict[str, Any] = {
         "backoff_base_seconds": 2.0,
         "max_concurrency": 4,
         "min_interval_seconds": {"default": 1.5},
-        "proxy": None,
+        "proxy": "auto",
+        "use_system_certificates": True,
         "user_agents": [],
     },
     "sources": {

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import random
 import time
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+from .netconfig import resolve_proxy, ssl_verify
 
 log = logging.getLogger("bassradar.http")
 
@@ -78,39 +79,33 @@ class PoliteClient:
         self._client_v4: httpx.AsyncClient | None = None
         self._ipv4_hosts: set[str] = set()
         self._host_failures: dict[str, int] = {}
-
-    @staticmethod
-    def env_proxy() -> str | None:
-        for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
-            if os.environ.get(name):
-                return os.environ[name]
-        return None
+        self.proxy: str | None = None
 
     def _make_client(self, ipv4: bool) -> httpx.AsyncClient:
         total = float(self.cfg.get("timeout_seconds", 20))
         connect = float(self.cfg.get("connect_timeout_seconds", min(10.0, total)))
+        verify = ssl_verify(self.cfg)
         kwargs: dict[str, Any] = {
             "timeout": httpx.Timeout(total, connect=connect),
             "follow_redirects": True,
             "headers": {"Accept-Language": "en-US,en;q=0.9"},
+            "verify": verify,
+            "trust_env": False,  # proxy is resolved explicitly in netconfig
         }
-        if self.cfg.get("proxy"):
-            kwargs["proxy"] = self.cfg["proxy"]
+        if self.proxy:
+            kwargs["proxy"] = self.proxy
         if ipv4:
-            # Binding to 0.0.0.0 makes the OS connect over IPv4 only. Passing a
-            # transport turns off httpx's env-proxy support, but IPv4 mode is
-            # never used when a proxy is set (see uses_proxy).
-            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+            # Binding to 0.0.0.0 makes the OS connect over IPv4 only.
+            kwargs["transport"] = httpx.AsyncHTTPTransport(local_address="0.0.0.0", verify=verify)
         return httpx.AsyncClient(**kwargs)
 
-    @property
-    def uses_proxy(self) -> bool:
-        return bool(self.cfg.get("proxy") or self.env_proxy())
-
     async def __aenter__(self) -> "PoliteClient":
-        if self.uses_proxy and self.ip_mode != "any":
-            log.info("using proxy %s; IPv4 fallback disabled", self.cfg.get("proxy") or self.env_proxy())
-            self.ip_mode = "any"
+        self.proxy, source = resolve_proxy(self.cfg)
+        if self.proxy:
+            log.info("using proxy %s (from %s)", self.proxy, source)
+            self.ip_mode = "any"  # the proxy makes the outbound connections
+        else:
+            log.debug("no proxy (%s); connecting directly", source)
         self._client = self._make_client(ipv4=self.ip_mode == "4")
         return self
 
@@ -162,7 +157,7 @@ class PoliteClient:
                     self._host_failures[host] = self._host_failures.get(host, 0) + 1
                     if self._host_failures[host] >= self.dead_after:
                         log.error("%s: %d connection failures, skipping it for the rest of this run "
-                                  "(run 'python bassradar.py doctor' to diagnose)", host, self._host_failures[host])
+                                  "(run 'py bassradar.py doctor' / 'python bassradar.py doctor' to diagnose)", host, self._host_failures[host])
                         break
                 delay = self.backoff * (2**attempt)
                 attempt += 1
